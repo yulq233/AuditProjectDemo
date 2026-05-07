@@ -1,12 +1,12 @@
 """
 文件服务API
 """
-from fastapi import APIRouter, HTTPException, Depends
-from fastapi.responses import FileResponse, Response
-from typing import Optional
 
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
+
+from app.core.auth import get_current_user, get_current_user_optional
 from app.services.storage_service import storage_service
-from app.core.auth import get_current_user
 
 router = APIRouter()
 
@@ -14,8 +14,8 @@ router = APIRouter()
 @router.get("/{path:path}")
 async def get_file(
     path: str,
-    download: bool = False,
-    current_user = Depends(get_current_user)
+    download: bool = Query(False, description="是否以附件形式下载"),
+    current_user=Depends(get_current_user_optional),
 ):
     """
     获取文件
@@ -46,9 +46,7 @@ async def get_file(
             headers["Content-Disposition"] = f'attachment; filename="{filename}"'
 
         return Response(
-            content=file_data,
-            media_type=content_type,
-            headers=headers if headers else None
+            content=file_data, media_type=content_type, headers=headers if headers else None
         )
 
     except FileNotFoundError:
@@ -58,7 +56,7 @@ async def get_file(
 
 
 @router.delete("/{path:path}")
-async def delete_file(path: str, current_user = Depends(get_current_user)):
+async def delete_file(path: str, current_user=Depends(get_current_user)):
     """删除文件"""
     if not storage_service.exists(path):
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -83,6 +81,7 @@ def _get_content_type(extension: str) -> str:
         ".xls": "application/vnd.ms-excel",
         ".csv": "text/csv",
         ".txt": "text/plain",
+        ".html": "text/html",
         ".doc": "application/msword",
         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     }

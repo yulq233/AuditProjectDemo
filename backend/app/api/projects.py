@@ -1,37 +1,43 @@
 """
 项目管理API
 """
+
+import uuid
+from datetime import datetime
+
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
-from typing import Optional, List
-from datetime import datetime
-import uuid
 
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
+from app.services.risk_profile_service import risk_profile_generator
 
 router = APIRouter()
 
 
 # ==================== 数据模型 ====================
 
+
 class ProjectCreate(BaseModel):
     """创建项目请求"""
+
     name: str = Field(..., min_length=1, max_length=100, description="项目名称")
-    description: Optional[str] = Field(None, max_length=500, description="项目描述")
+    description: str | None = Field(None, max_length=500, description="项目描述")
 
 
 class ProjectUpdate(BaseModel):
     """更新项目请求"""
-    name: Optional[str] = Field(None, min_length=1, max_length=100)
-    description: Optional[str] = Field(None, max_length=500)
-    status: Optional[str] = Field(None, pattern="^(active|completed|archived)$")
+
+    name: str | None = Field(None, min_length=1, max_length=100)
+    description: str | None = Field(None, max_length=500)
+    status: str | None = Field(None, pattern="^(active|completed|archived)$")
 
 
 class ProjectResponse(BaseModel):
     """项目响应"""
+
     id: str
     name: str
-    description: Optional[str]
+    description: str | None
     status: str
     created_at: datetime
     updated_at: datetime
@@ -39,18 +45,20 @@ class ProjectResponse(BaseModel):
 
 class ProjectListResponse(BaseModel):
     """项目列表响应"""
+
     total: int
-    items: List[ProjectResponse]
+    items: list[ProjectResponse]
 
 
 # ==================== API端点 ====================
 
+
 @router.get("", response_model=ProjectListResponse)
 async def list_projects(
-    status: Optional[str] = Query(None, description="按状态筛选"),
-    keyword: Optional[str] = Query(None, description="关键词搜索"),
+    status: str | None = Query(None, description="按状态筛选"),
+    keyword: str | None = Query(None, description="关键词搜索"),
     page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(20, ge=1, le=100, description="每页数量")
+    page_size: int = Query(20, ge=1, le=100, description="每页数量"),
 ):
     """获取项目列表"""
     offset = (page - 1) * page_size
@@ -83,7 +91,7 @@ async def list_projects(
             ORDER BY created_at DESC
             LIMIT ? OFFSET ?
             """,
-            params + [page_size, offset]
+            params + [page_size, offset],
         )
         rows = cursor.fetchall()
 
@@ -94,7 +102,7 @@ async def list_projects(
                 description=row[2],
                 status=row[3],
                 created_at=row[4],
-                updated_at=row[5]
+                updated_at=row[5],
             )
             for row in rows
         ]
@@ -114,7 +122,7 @@ async def create_project(project: ProjectCreate):
             INSERT INTO projects (id, name, description, status, created_at, updated_at)
             VALUES (?, ?, ?, 'active', ?, ?)
             """,
-            [project_id, project.name, project.description, now, now]
+            [project_id, project.name, project.description, now, now],
         )
         get_db().commit()
 
@@ -124,7 +132,7 @@ async def create_project(project: ProjectCreate):
             description=project.description,
             status="active",
             created_at=now,
-            updated_at=now
+            updated_at=now,
         )
 
 
@@ -138,7 +146,7 @@ async def get_project(project_id: str):
             FROM projects
             WHERE id = ?
             """,
-            [project_id]
+            [project_id],
         )
         row = cursor.fetchone()
 
@@ -151,7 +159,7 @@ async def get_project(project_id: str):
             description=row[2],
             status=row[3],
             created_at=row[4],
-            updated_at=row[5]
+            updated_at=row[5],
         )
 
 
@@ -189,10 +197,7 @@ async def update_project(project_id: str, project: ProjectUpdate):
         params.append(now)
         params.append(project_id)
 
-        cursor.execute(
-            f"UPDATE projects SET {', '.join(update_fields)} WHERE id = ?",
-            params
-        )
+        cursor.execute(f"UPDATE projects SET {', '.join(update_fields)} WHERE id = ?", params)
         get_db().commit()
 
         # 返回更新后的数据
@@ -202,7 +207,7 @@ async def update_project(project_id: str, project: ProjectUpdate):
             FROM projects
             WHERE id = ?
             """,
-            [project_id]
+            [project_id],
         )
         row = cursor.fetchone()
 
@@ -212,7 +217,7 @@ async def update_project(project_id: str, project: ProjectUpdate):
             description=row[2],
             status=row[3],
             created_at=row[4],
-            updated_at=row[5]
+            updated_at=row[5],
         )
 
 
@@ -225,15 +230,132 @@ async def delete_project(project_id: str):
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="项目不存在")
 
-        # 删除关联数据
+        # 获取所有凭证ID，用于删除凭证附件
+        cursor.execute("SELECT id FROM vouchers WHERE project_id = ?", [project_id])
+        voucher_ids = [row[0] for row in cursor.fetchall()]
+
+        # 删除凭证相关数据
+        for vid in voucher_ids:
+            cursor.execute("DELETE FROM voucher_attachments WHERE voucher_id = ?", [vid])
+            cursor.execute("DELETE FROM voucher_ocr_results WHERE voucher_id = ?", [vid])
+            cursor.execute("DELETE FROM voucher_categories WHERE voucher_id = ?", [vid])
+
+        # 删除抽样相关数据
         cursor.execute("DELETE FROM samples WHERE project_id = ?", [project_id])
-        cursor.execute("DELETE FROM vouchers WHERE project_id = ?", [project_id])
+        cursor.execute("DELETE FROM sampling_records WHERE project_id = ?", [project_id])
         cursor.execute("DELETE FROM sampling_rules WHERE project_id = ?", [project_id])
+
+        # 删除其他关联数据
         cursor.execute("DELETE FROM risk_profiles WHERE project_id = ?", [project_id])
         cursor.execute("DELETE FROM audit_trail WHERE project_id = ?", [project_id])
+        cursor.execute("DELETE FROM audit_tasks WHERE project_id = ?", [project_id])
+        cursor.execute("DELETE FROM working_papers WHERE project_id = ?", [project_id])
+        cursor.execute("DELETE FROM compliance_alerts WHERE project_id = ?", [project_id])
+        cursor.execute("DELETE FROM matching_results WHERE project_id = ?", [project_id])
+        cursor.execute("DELETE FROM crawler_tasks WHERE project_id = ?", [project_id])
+
+        # 删除凭证
+        cursor.execute("DELETE FROM vouchers WHERE project_id = ?", [project_id])
 
         # 删除项目
         cursor.execute("DELETE FROM projects WHERE id = ?", [project_id])
         get_db().commit()
 
         return None
+
+
+# ==================== 风险画像API ====================
+
+
+class RiskFactorResponse(BaseModel):
+    """风险因素响应"""
+
+    name: str
+    weight: float
+    score: float
+    description: str
+
+
+class RiskProfileResponse(BaseModel):
+    """风险画像响应"""
+
+    id: str
+    project_id: str
+    subject_code: str
+    subject_name: str
+    risk_level: str
+    risk_score: float
+    risk_factors: list[RiskFactorResponse]
+    material_amount: float
+    anomaly_score: float
+    recommendation: str
+    created_at: datetime
+
+
+@router.post("/{project_id}/risk-profile/generate", response_model=list[RiskProfileResponse])
+async def generate_risk_profiles(project_id: str):
+    """生成项目风险画像"""
+    # 检查项目是否存在
+    with get_db_cursor() as cursor:
+        cursor.execute("SELECT id FROM projects WHERE id = ?", [project_id])
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="项目不存在")
+
+    # 生成风险画像
+    profiles = risk_profile_generator.generate_project_profiles(project_id)
+
+    return [
+        RiskProfileResponse(
+            id=p.id,
+            project_id=p.project_id,
+            subject_code=p.subject_code,
+            subject_name=p.subject_name,
+            risk_level=p.risk_level.value,
+            risk_score=p.risk_score,
+            risk_factors=[
+                RiskFactorResponse(
+                    name=f.name, weight=f.weight, score=f.score, description=f.description
+                )
+                for f in p.risk_factors
+            ],
+            material_amount=p.material_amount,
+            anomaly_score=p.anomaly_score,
+            recommendation=p.recommendation,
+            created_at=p.created_at,
+        )
+        for p in profiles
+    ]
+
+
+@router.get("/{project_id}/risk-profile", response_model=list[RiskProfileResponse])
+async def get_risk_profiles(project_id: str):
+    """获取项目风险画像列表"""
+    # 检查项目是否存在
+    with get_db_cursor() as cursor:
+        cursor.execute("SELECT id FROM projects WHERE id = ?", [project_id])
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="项目不存在")
+
+    profiles = risk_profile_generator.get_project_profiles(project_id)
+
+    return [
+        RiskProfileResponse(
+            id=p.id,
+            project_id=p.project_id,
+            subject_code=p.subject_code,
+            subject_name=p.subject_name,
+            risk_level=p.risk_level.value,
+            risk_score=p.risk_score,
+            risk_factors=[
+                RiskFactorResponse(
+                    name=f.name, weight=f.weight, score=f.score, description=f.description
+                )
+                for f in p.risk_factors
+            ],
+            material_amount=p.material_amount,
+            anomaly_score=p.anomaly_score,
+            recommendation=p.recommendation,
+            created_at=p.created_at,
+        )
+        for p in profiles
+    ]

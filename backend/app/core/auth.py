@@ -1,18 +1,17 @@
 """
 认证模块
 """
+
 from datetime import datetime, timedelta
-from typing import Optional
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel
 
 from app.core.config import settings
 from app.core.database import get_db_cursor
-
 
 # 密码加密上下文
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -23,32 +22,38 @@ security = HTTPBearer()
 
 # ==================== 数据模型 ====================
 
+
 class Token(BaseModel):
     """Token响应"""
+
     access_token: str
     token_type: str = "bearer"
 
 
 class TokenData(BaseModel):
     """Token数据"""
-    user_id: Optional[str] = None
-    username: Optional[str] = None
+
+    user_id: str | None = None
+    username: str | None = None
 
 
 class UserBase(BaseModel):
     """用户基础模型"""
+
     username: str
-    email: Optional[str] = None
-    full_name: Optional[str] = None
+    email: str | None = None
+    full_name: str | None = None
 
 
 class UserCreate(UserBase):
     """创建用户"""
+
     password: str
 
 
 class User(UserBase):
     """用户完整模型"""
+
     id: str
     is_active: bool = True
     is_superuser: bool = False
@@ -57,10 +62,12 @@ class User(UserBase):
 
 class UserInDB(User):
     """数据库中的用户"""
+
     hashed_password: str
 
 
 # ==================== 密码工具函数 ====================
+
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """验证密码"""
@@ -74,7 +81,8 @@ def get_password_hash(password: str) -> str:
 
 # ==================== JWT工具函数 ====================
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+
+def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
     """创建访问令牌"""
     to_encode = data.copy()
 
@@ -89,7 +97,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return encoded_jwt
 
 
-def decode_token(token: str) -> Optional[TokenData]:
+def decode_token(token: str) -> TokenData | None:
     """解码令牌"""
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
@@ -106,7 +114,8 @@ def decode_token(token: str) -> Optional[TokenData]:
 
 # ==================== 用户查询函数 ====================
 
-def get_user_by_username(username: str) -> Optional[UserInDB]:
+
+def get_user_by_username(username: str) -> UserInDB | None:
     """根据用户名获取用户"""
     with get_db_cursor() as cursor:
         cursor.execute(
@@ -116,7 +125,7 @@ def get_user_by_username(username: str) -> Optional[UserInDB]:
             FROM users
             WHERE username = ?
             """,
-            [username]
+            [username],
         )
         row = cursor.fetchone()
 
@@ -131,11 +140,11 @@ def get_user_by_username(username: str) -> Optional[UserInDB]:
             hashed_password=row[4],
             is_active=bool(row[5]),
             is_superuser=bool(row[6]),
-            created_at=row[7]
+            created_at=row[7],
         )
 
 
-def get_user_by_id(user_id: str) -> Optional[UserInDB]:
+def get_user_by_id(user_id: str) -> UserInDB | None:
     """根据ID获取用户"""
     with get_db_cursor() as cursor:
         cursor.execute(
@@ -145,7 +154,7 @@ def get_user_by_id(user_id: str) -> Optional[UserInDB]:
             FROM users
             WHERE id = ?
             """,
-            [user_id]
+            [user_id],
         )
         row = cursor.fetchone()
 
@@ -160,11 +169,11 @@ def get_user_by_id(user_id: str) -> Optional[UserInDB]:
             hashed_password=row[4],
             is_active=bool(row[5]),
             is_superuser=bool(row[6]),
-            created_at=row[7]
+            created_at=row[7],
         )
 
 
-def authenticate_user(username: str, password: str) -> Optional[UserInDB]:
+def authenticate_user(username: str, password: str) -> UserInDB | None:
     """验证用户"""
     user = get_user_by_username(username)
 
@@ -179,8 +188,9 @@ def authenticate_user(username: str, password: str) -> Optional[UserInDB]:
 
 # ==================== 认证依赖 ====================
 
+
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> UserInDB:
     """获取当前用户"""
     credentials_exception = HTTPException(
@@ -206,22 +216,32 @@ async def get_current_user(
     return user
 
 
-async def get_current_active_user(
-    current_user: UserInDB = Depends(get_current_user)
-) -> UserInDB:
+async def get_current_active_user(current_user: UserInDB = Depends(get_current_user)) -> UserInDB:
     """获取当前活跃用户"""
     if not current_user.is_active:
         raise HTTPException(status_code=400, detail="用户已被禁用")
     return current_user
 
 
-async def get_current_superuser(
-    current_user: UserInDB = Depends(get_current_user)
-) -> UserInDB:
+async def get_current_superuser(current_user: UserInDB = Depends(get_current_user)) -> UserInDB:
     """获取当前超级管理员"""
     if not current_user.is_superuser:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足"
-        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="权限不足")
     return current_user
+
+
+async def get_current_user_optional(
+    credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
+) -> UserInDB | None:
+    """获取当前用户（可选，无token时返回None）"""
+    if credentials is None:
+        return None
+
+    token = credentials.credentials
+    token_data = decode_token(token)
+
+    if token_data is None or token_data.user_id is None:
+        return None
+
+    user = get_user_by_id(token_data.user_id)
+    return user

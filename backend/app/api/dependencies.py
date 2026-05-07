@@ -2,8 +2,7 @@
 API依赖项
 共享的FastAPI依赖，减少代码重复
 """
-from fastapi import Depends, HTTPException, status
-from typing import Optional
+from fastapi import HTTPException, status
 
 from app.core.database import get_db_cursor
 

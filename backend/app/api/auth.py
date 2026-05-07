@@ -1,23 +1,21 @@
 """
 认证API
 """
-from fastapi import APIRouter, HTTPException, status, Depends
-from pydantic import BaseModel, Field, EmailStr
-from typing import Optional
-from datetime import datetime
 import uuid
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, EmailStr, Field
 
 from app.core.auth import (
-    create_access_token,
-    authenticate_user,
-    get_password_hash,
-    get_current_user,
-    get_current_superuser,
-    User,
+    Token,
     UserInDB,
-    Token
+    authenticate_user,
+    create_access_token,
+    get_current_user,
+    get_password_hash,
 )
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
 
 router = APIRouter()
 
@@ -28,8 +26,8 @@ class UserRegister(BaseModel):
     """用户注册请求"""
     username: str = Field(..., min_length=3, max_length=50)
     password: str = Field(..., min_length=6, max_length=100)
-    email: Optional[EmailStr] = None
-    full_name: Optional[str] = Field(None, max_length=100)
+    email: EmailStr | None = None
+    full_name: str | None = Field(None, max_length=100)
 
 
 class UserLogin(BaseModel):
@@ -42,8 +40,8 @@ class UserResponse(BaseModel):
     """用户响应"""
     id: str
     username: str
-    email: Optional[str]
-    full_name: Optional[str]
+    email: str | None
+    full_name: str | None
     is_active: bool
     is_superuser: bool
     created_at: datetime

@@ -1,17 +1,14 @@
 """
 任务管理API
 """
-from fastapi import APIRouter, HTTPException, Query, Depends
-from pydantic import BaseModel, Field
-from typing import Optional, List
 from datetime import datetime
-import json
 
-from app.core.database import get_db_cursor
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
 from app.core.auth import get_current_user
-from app.services.task_service import (
-    task_manager, TaskStatus, TaskPriority, AuditTask, TeamMember
-)
+from app.core.database import get_db_cursor
+from app.services.task_service import TaskPriority, TaskStatus, task_manager
 
 router = APIRouter()
 
@@ -22,17 +19,17 @@ class TaskCreate(BaseModel):
     """创建任务请求"""
     title: str = Field(..., description="任务标题")
     description: str = Field(default="", description="任务描述")
-    sample_ids: List[str] = Field(..., description="样本ID列表")
+    sample_ids: list[str] = Field(..., description="样本ID列表")
     assignee_id: str = Field(..., description="被分派人ID")
     assignee_name: str = Field(..., description="被分派人姓名")
     priority: str = Field(default="medium", description="优先级")
-    deadline: Optional[datetime] = Field(None, description="截止时间")
+    deadline: datetime | None = Field(None, description="截止时间")
 
 
 class TaskStatusUpdate(BaseModel):
     """更新任务状态请求"""
     status: str = Field(..., description="新状态")
-    progress: Optional[int] = Field(None, ge=0, le=100, description="进度")
+    progress: int | None = Field(None, ge=0, le=100, description="进度")
 
 
 class TaskNoteCreate(BaseModel):
@@ -44,12 +41,12 @@ class TeamMemberCreate(BaseModel):
     """添加团队成员请求"""
     name: str = Field(..., description="姓名")
     role: str = Field(default="审计员", description="角色")
-    email: Optional[str] = Field(None, description="邮箱")
+    email: str | None = Field(None, description="邮箱")
 
 
 class AutoAssignRequest(BaseModel):
     """自动分派请求"""
-    sample_ids: List[str] = Field(..., description="样本ID列表")
+    sample_ids: list[str] = Field(..., description="样本ID列表")
     strategy: str = Field(default="balanced", description="分派策略")
 
 
@@ -92,8 +89,8 @@ async def create_task(
 @router.get("/projects/{project_id}/tasks")
 async def list_tasks(
     project_id: str,
-    status: Optional[str] = Query(None, description="按状态筛选"),
-    assignee_id: Optional[str] = Query(None, description="按被分派人筛选")
+    status: str | None = Query(None, description="按状态筛选"),
+    assignee_id: str | None = Query(None, description="按被分派人筛选")
 ):
     """获取任务列表"""
     # 验证项目存在

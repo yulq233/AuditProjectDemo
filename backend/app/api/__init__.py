@@ -1,7 +1,21 @@
 """
 API路由模块
 """
-from app.api import projects, vouchers, sampling, ai, auth, files, tasks, papers, audit_trail
+
+from app.api import (
+    ai,
+    audit_trail,
+    auth,
+    compliance,
+    crawler,
+    files,
+    papers,
+    projects,
+    risk,
+    sampling,
+    tasks,
+    vouchers,
+)
 
 __all__ = [
     "projects",
@@ -12,5 +26,8 @@ __all__ = [
     "files",
     "tasks",
     "papers",
-    "audit_trail"
+    "audit_trail",
+    "crawler",
+    "compliance",
+    "risk",
 ]
