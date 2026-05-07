@@ -64,5 +64,13 @@ Thumbs.db
 # Claude
 .claude/
 
+# Temporary scripts
+backend/fix_db.py
+backend/restore_data.py
+backend/check_recognition.py
+
+# PRD documents
+PRD-*.md
+
 # Lock files
 package-lock.json
