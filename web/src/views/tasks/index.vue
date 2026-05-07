@@ -76,11 +76,15 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import { formatDate, getPriorityLabel, getTaskStatusLabel } from '@/utils/formatters'
+import { useRouter } from 'vue-router'
+import { formatDate } from '@/utils/formatters'
+import { taskApi } from '@/api'
 
+const router = useRouter()
 const loading = ref(false)
 const tasks = ref([])
 const showAssignDialog = ref(false)
+const projectId = ref(localStorage.getItem('currentProjectId') || '')
 
 const taskForm = reactive({
   title: '',
@@ -89,20 +93,78 @@ const taskForm = reactive({
   deadline: null
 })
 
+const getPriorityLabel = (p) => ({ high: '高', medium: '中', low: '低' }[p] || p)
+
+const getTaskStatusLabel = (s) => {
+  const map = {
+    pending: '待处理', in_progress: '进行中', review: '待复核',
+    completed: '已完成', blocked: '已阻塞'
+  }
+  return map[s] || s
+}
+
 const viewTask = (row) => {
-  // TODO: 查看任务详情
+  // TODO: 查看任务详情 — 可跳转详情页或弹窗
+}
+
+const loadTasks = async () => {
+  if (!projectId.value) return
+  loading.value = true
+  try {
+    const res = await taskApi.getList(projectId.value)
+    tasks.value = res.items || []
+  } catch (e) {
+    console.error('加载任务列表失败', e)
+  } finally {
+    loading.value = false
+  }
 }
 
 const assignTask = async () => {
-  // TODO: 分派任务
-  showAssignDialog.value = false
+  if (!projectId.value) return
+  try {
+    await taskApi.create(projectId.value, {
+      title: taskForm.title,
+      assignee_id: taskForm.assignee,
+      priority: taskForm.priority,
+      deadline: taskForm.deadline
+    })
+    showAssignDialog.value = false
+    taskForm.title = ''
+    taskForm.assignee = ''
+    taskForm.priority = 'medium'
+    taskForm.deadline = null
+    await loadTasks()
+  } catch (e) {
+    console.error('分派任务失败', e)
+  }
 }
 
 onMounted(() => {
-  // TODO: 加载任务列表
+  loadTasks()
 })
 </script>
 
 <style lang="scss" scoped>
 @import '@/styles/variables.scss';
+
+/* 覆盖页面容器边距，参考凭证管理页面 */
+.page-container {
+  padding: 24px !important;
+  max-width: none !important;
+  margin: 0 !important;
+}
+
+// 表格横向滚动
+:deep(.el-table) {
+  .el-table__body-wrapper {
+    overflow-x: auto;
+  }
+
+  .el-table__cell .cell {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 </style>
