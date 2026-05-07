@@ -75,7 +75,10 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Connection } from '@element-plus/icons-vue'
 import { formatAmount } from '@/utils/formatters'
+import { matchingApi, projectApi } from '@/api'
 
 const loading = ref(false)
 const projects = ref([])
@@ -97,19 +100,75 @@ const getMatchStatusLabel = (status) => {
   return map[status] || status
 }
 
+const loadProjects = async () => {
+  try {
+    const res = await projectApi.getList({ page: 1, page_size: 100 })
+    projects.value = res.items || []
+  } catch (error) {
+    console.error(error)
+  }
+}
+
+const loadResults = async () => {
+  if (!form.projectId) return
+  try {
+    const res = await matchingApi.getResults(form.projectId)
+    results.value = res.items || []
+  } catch (error) {
+    console.error(error)
+  }
+}
+
 const executeMatching = async () => {
+  if (!form.projectId) {
+    ElMessage.warning('请先选择项目')
+    return
+  }
+
   loading.value = true
-  // TODO: 调用API执行匹配
-  setTimeout(() => {
+  try {
+    const res = await matchingApi.execute(form.projectId)
+    results.value = res.items || []
+    ElMessage.success(`匹配完成，共${res.total}条记录`)
+  } catch (error) {
+    console.error(error)
+    ElMessage.error('匹配失败：' + (error.response?.data?.detail || error.message))
+  } finally {
     loading.value = false
-  }, 1000)
+  }
 }
 
 onMounted(() => {
-  // TODO: 加载项目列表
+  loadProjects()
 })
 </script>
 
 <style lang="scss" scoped>
 @import '@/styles/variables.scss';
+
+/* 覆盖页面容器边距，参考凭证管理页面 */
+.page-container {
+  padding: 24px !important;
+  max-width: none !important;
+  margin: 0 !important;
+}
+
+.card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+// 表格横向滚动
+:deep(.el-table) {
+  .el-table__body-wrapper {
+    overflow-x: auto;
+  }
+
+  .el-table__cell .cell {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 </style>

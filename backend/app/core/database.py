@@ -40,13 +40,16 @@ def get_db() -> duckdb.DuckDBPyConnection:
 
 @contextmanager
 def get_db_cursor():
-    """获取数据库游标的上下文管理器"""
+    """获取数据库游标的上下文管理器（退出时自动 checkpoint 确保持久化）"""
     conn = get_db()
     cursor = conn.cursor()
     try:
         yield cursor
     finally:
         cursor.close()
+        # 每次游标使用完后 checkpoint，确保 WAL 数据写入主文件
+        # 防止 uvicorn --reload 热重载杀死进程导致数据丢失
+        checkpoint_db()
 
 
 def init_db():
@@ -363,6 +366,15 @@ def init_db():
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_audit_trail_created_at ON audit_trail(created_at)
     """)
+
+    # 迁移：audit_trail 表添加 user_name 列（兼容老表）
+    try:
+        cursor.execute("SELECT name FROM pragma_table_info('audit_trail') WHERE name = 'user_name'")
+        if not cursor.fetchone():
+            cursor.execute("ALTER TABLE audit_trail ADD COLUMN user_name VARCHAR DEFAULT ''")
+            logger.info("Added user_name column to audit_trail table")
+    except Exception as e:
+        logger.warning(f"Migration (audit_trail.user_name): {e}")
 
     # 爬虫任务表
     cursor.execute("""

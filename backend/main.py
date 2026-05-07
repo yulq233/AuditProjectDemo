@@ -17,6 +17,7 @@ from app.api import (
     compliance,
     crawler,
     files,
+    matching,
     papers,
     projects,
     risk,
@@ -227,6 +228,7 @@ app.include_router(audit_trail.router, prefix="/api", tags=["审计轨迹"])
 app.include_router(crawler.router, prefix="/api/crawler", tags=["爬虫服务"])
 app.include_router(compliance.router, prefix="/api", tags=["合规检查"])
 app.include_router(risk.router, prefix="/api/projects/{project_id}/risk", tags=["风险画像"])
+app.include_router(matching.router, prefix="/api", tags=["三单匹配"])
 
 
 @app.get("/health", tags=["健康检查"])

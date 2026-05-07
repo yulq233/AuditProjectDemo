@@ -2,6 +2,7 @@
 工作底稿 API
 """
 
+import dataclasses
 import logging
 import urllib.parse
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.core.database import get_db_cursor
 from app.services.export_service import excel_exporter, pdf_exporter
+from app.services.three_way_matching_service import ThreeWayMatcher
 from app.services.working_paper_service import PaperType, working_paper_generator
 
 router = APIRouter()
@@ -63,8 +65,28 @@ async def generate_paper(project_id: str, request: PaperGenerateRequest):
                 project_id=project_id, subject_code=request.subject_code
             )
 
+        elif paper_type == PaperType.THREE_WAY_MATCH:
+            matcher = ThreeWayMatcher()
+            match_results_raw = matcher.match_from_database(project_id)
+            match_results = [dataclasses.asdict(r) for r in match_results_raw]
+            paper = working_paper_generator.generate_three_way_match_paper(
+                project_id=project_id, match_results=match_results
+            )
+
+        elif paper_type == PaperType.COMPLIANCE_TEST:
+            paper = working_paper_generator.generate_compliance_test(project_id)
+
+        elif paper_type == PaperType.RISK_ASSESSMENT:
+            paper = working_paper_generator.generate_risk_assessment(project_id)
+
+        elif paper_type == PaperType.AUDIT_ADJUSTMENT:
+            paper = working_paper_generator.generate_audit_adjustment(project_id)
+
+        elif paper_type == PaperType.MANAGEMENT_LETTER:
+            paper = working_paper_generator.generate_management_letter(project_id)
+
         else:
-            raise HTTPException(status_code=400, detail=f"暂不支持生成{request.paper_type}类型底稿")
+            raise HTTPException(status_code=400, detail=f"未知底稿类型：{request.paper_type}")
 
         return {
             "message": "底稿生成成功",
@@ -75,9 +97,9 @@ async def generate_paper(project_id: str, request: PaperGenerateRequest):
         }
 
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"生成失败：{str(e)}")
+        raise HTTPException(status_code=500, detail=f"生成失败：{str(e)}") from e
 
 
 @router.get("/projects/{project_id}/papers")
@@ -226,10 +248,10 @@ async def export_paper(
         raise
     except RuntimeError as e:
         logger.error(f"Export error: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Export error: {type(e).__name__}: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"导出失败：{str(e)}")
+        raise HTTPException(status_code=500, detail=f"导出失败：{str(e)}") from e
 
 
 @router.get("/paper-types")

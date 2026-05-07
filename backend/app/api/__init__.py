@@ -9,6 +9,7 @@ from app.api import (
     compliance,
     crawler,
     files,
+    matching,
     papers,
     projects,
     risk,
@@ -30,4 +31,5 @@ __all__ = [
     "crawler",
     "compliance",
     "risk",
+    "matching",
 ]

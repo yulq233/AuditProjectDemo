@@ -7,13 +7,13 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from app.core.database import get_db, get_db_cursor
 
 
-class PaperType(str, Enum):
+class PaperType(StrEnum):
     """底稿类型"""
 
     SAMPLING_SUMMARY = "sampling_summary"  # 抽样汇总
@@ -123,6 +123,26 @@ class WorkingPaperGenerator:
                     {"title": "三、风险等级分布", "order": 3},
                     {"title": "四、重点关注事项", "order": 4},
                     {"title": "五、应对措施", "order": 5},
+                ],
+            },
+            PaperType.AUDIT_ADJUSTMENT: {
+                "title": "审计调整底稿",
+                "sections": [
+                    {"title": "一、调整事项汇总", "order": 1},
+                    {"title": "二、调整分录明细", "order": 2},
+                    {"title": "三、调整依据", "order": 3},
+                    {"title": "四、审批情况", "order": 4},
+                    {"title": "五、调整后影响分析", "order": 5},
+                ],
+            },
+            PaperType.MANAGEMENT_LETTER: {
+                "title": "管理建议书",
+                "sections": [
+                    {"title": "一、概述", "order": 1},
+                    {"title": "二、主要发现", "order": 2},
+                    {"title": "三、改进建议", "order": 3},
+                    {"title": "四、风险评估", "order": 4},
+                    {"title": "五、后续跟踪", "order": 5},
                 ],
             },
         }
@@ -319,7 +339,7 @@ class WorkingPaperGenerator:
             )
         )
 
-        project_info = self._get_project_info(project_id)
+        self._get_project_info(project_id)
 
         paper = WorkingPaper(
             id=str(uuid.uuid4()),
@@ -425,7 +445,7 @@ class WorkingPaperGenerator:
 
         sections.append(PaperSection(title="五、结论", content=conclusions, order=5, data={}))
 
-        project_info = self._get_project_info(project_id)
+        self._get_project_info(project_id)
 
         paper = WorkingPaper(
             id=str(uuid.uuid4()),
@@ -442,6 +462,682 @@ class WorkingPaperGenerator:
 
         self._save_paper(paper)
 
+        return paper
+
+    def generate_compliance_test(self, project_id: str) -> WorkingPaper:
+        """
+        生成合规性测试底稿
+
+        Args:
+            project_id: 项目ID
+
+        Returns:
+            WorkingPaper: 生成的底稿
+        """
+        project_info = self._get_project_info(project_id)
+
+        # 获取合规检查结果
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) FROM compliance_alerts WHERE project_id = ?",
+                [project_id],
+            )
+            total_alerts = cursor.fetchone()[0] or 0
+
+            cursor.execute(
+                """
+                SELECT severity, COUNT(*) as cnt
+                FROM compliance_alerts
+                WHERE project_id = ?
+                GROUP BY severity
+                ORDER BY CASE severity
+                    WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                    WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4
+                END
+                """,
+                [project_id],
+            )
+            severity_dist = {row[0]: row[1] for row in cursor.fetchall()}
+
+            cursor.execute(
+                """
+                SELECT rule_name, COUNT(*) as cnt
+                FROM compliance_alerts
+                WHERE project_id = ?
+                GROUP BY rule_name
+                ORDER BY cnt DESC
+                """,
+                [project_id],
+            )
+            rule_breakdown = {row[0]: row[1] for row in cursor.fetchall()}
+
+            cursor.execute(
+                """
+                SELECT ca.voucher_no, ca.rule_name, ca.severity, ca.alert_message
+                FROM compliance_alerts ca
+                WHERE ca.project_id = ? AND ca.severity IN ('critical', 'high')
+                ORDER BY ca.created_at DESC
+                LIMIT 20
+                """,
+                [project_id],
+            )
+            high_risk_items = [
+                {"voucher_no": r[0], "rule": r[1], "severity": r[2], "message": r[3]}
+                for r in cursor.fetchall()
+            ]
+
+        sections = []
+
+        # 一、测试目标
+        sections.append(
+            PaperSection(
+                title="一、测试目标",
+                content=(
+                    f"对{project_info.get('name', '未知项目')}项目进行合规性测试，"
+                    f"验证各项经济业务的合规性、真实性和完整性。"
+                ),
+                order=1,
+                data={},
+            )
+        )
+
+        # 二、测试程序
+        rule_list = (
+            "\n".join(f"{i}. {name}" for i, name in enumerate(rule_breakdown.keys(), 1))
+            if rule_breakdown
+            else "暂无已执行的合规规则"
+        )
+        sections.append(
+            PaperSection(
+                title="二、测试程序",
+                content=f"本次合规性测试执行以下检查规则：\n\n{rule_list}",
+                order=2,
+                data={"rules": list(rule_breakdown.keys())},
+            )
+        )
+
+        # 三、样本选取
+        sections.append(
+            PaperSection(
+                title="三、样本选取",
+                content=f"本次检查共涉及项目全部凭证，触发{total_alerts}条合规预警。",
+                order=3,
+                data={"total_alerts": total_alerts},
+            )
+        )
+
+        # 四、测试结果汇总
+        severity_lines = ["| 严重程度 | 数量 |", "|----------|------|"]
+        for sev in ["critical", "high", "medium", "low", "info"]:
+            if sev in severity_dist:
+                severity_lines.append(f"| {sev} | {severity_dist[sev]} |")
+        sections.append(
+            PaperSection(
+                title="四、测试结果汇总",
+                content="\n".join(severity_lines)
+                if len(severity_lines) > 2
+                else "本次检查未发现合规问题。",
+                order=4,
+                data=severity_dist,
+            )
+        )
+
+        # 五、发现问题
+        if high_risk_items:
+            issue_lines = ["| 凭证号 | 规则 | 严重度 | 说明 |", "|--------|------|--------|------|"]
+            for item in high_risk_items:
+                issue_lines.append(
+                    f"| {item['voucher_no']} | {item['rule']} | {item['severity']} | {item['message'][:40]} |"
+                )
+            issues_content = "\n".join(issue_lines)
+        else:
+            issues_content = "未发现高风险问题。"
+        sections.append(
+            PaperSection(
+                title="五、发现问题",
+                content=issues_content,
+                order=5,
+                data={"high_risk_count": len(high_risk_items)},
+            )
+        )
+
+        # 六、测试结论
+        critical_high = severity_dist.get("critical", 0) + severity_dist.get("high", 0)
+        if critical_high > 5:
+            conclusion = "存在较多高风险事项，需重点关注并采取整改措施。"
+        elif critical_high > 0:
+            conclusion = "存在部分高风险事项，建议逐项核实并整改。"
+        elif total_alerts > 0:
+            conclusion = "存在一般性合规问题，建议关注并持续改进。"
+        else:
+            conclusion = "本次检查未发现合规问题，整体合规情况良好。"
+        sections.append(
+            PaperSection(
+                title="六、测试结论",
+                content=conclusion,
+                order=6,
+                data={},
+            )
+        )
+
+        paper = WorkingPaper(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            paper_type=PaperType.COMPLIANCE_TEST,
+            title=f"合规性测试底稿 - {project_info.get('name', '未知项目')}",
+            sections=sections,
+            ai_description=f"共发现{total_alerts}条合规预警，其中高风险{critical_high}条。",
+            status="draft",
+            version=1,
+            created_at=datetime.now(),
+            updated_at=datetime.now(),
+        )
+
+        self._save_paper(paper)
+        return paper
+
+    def generate_risk_assessment(self, project_id: str) -> WorkingPaper:
+        """
+        生成风险评估底稿
+
+        Args:
+            project_id: 项目ID
+
+        Returns:
+            WorkingPaper: 生成的底稿
+        """
+        project_info = self._get_project_info(project_id)
+
+        with get_db_cursor() as cursor:
+            # 项目整体风险
+            cursor.execute(
+                "SELECT overall_risk_score, overall_risk_level FROM project_risk_overview WHERE project_id = ?",
+                [project_id],
+            )
+            row = cursor.fetchone()
+            overall_score = float(row[0]) if row else 0
+            overall_level = row[1] if row else "unknown"
+
+            # 各科目风险
+            cursor.execute(
+                """
+                SELECT subject_code, subject_name, risk_level, risk_score
+                FROM risk_profiles
+                WHERE project_id = ?
+                ORDER BY risk_score DESC
+                """,
+                [project_id],
+            )
+            subject_profiles = [
+                {"code": r[0], "name": r[1], "level": r[2], "score": float(r[3])}
+                for r in cursor.fetchall()
+            ]
+
+            # 风险等级分布
+            cursor.execute(
+                """
+                SELECT risk_level, COUNT(*) as cnt
+                FROM vouchers
+                WHERE project_id = ? AND risk_level IS NOT NULL AND risk_level != ''
+                GROUP BY risk_level
+                ORDER BY cnt DESC
+                """,
+                [project_id],
+            )
+            risk_dist = {row[0]: row[1] for row in cursor.fetchall()}
+
+            # 高风险交易详情
+            cursor.execute(
+                """
+                SELECT voucher_no, amount, risk_score
+                FROM vouchers
+                WHERE project_id = ? AND risk_level = 'high_risk'
+                ORDER BY amount DESC
+                LIMIT 10
+                """,
+                [project_id],
+            )
+            high_risk_vouchers = [
+                {
+                    "no": r[0],
+                    "amount": float(r[1]) if r[1] else 0,
+                    "score": float(r[2]) if r[2] else 0,
+                }
+                for r in cursor.fetchall()
+            ]
+
+        sections = []
+
+        # 一、风险评估方法
+        sections.append(
+            PaperSection(
+                title="一、风险评估方法",
+                content=(
+                    "本次风险评估采用多维度综合评估方法，包括：\n\n"
+                    "1. 金额规模分析 — 评估交易金额的异常程度\n"
+                    "2. 频率分析 — 评估交易频率的波动性\n"
+                    "3. 异常交易检测 — 识别异常模式交易\n"
+                    "4. 关联方交易分析 — 识别关联方交易风险\n"
+                    "5. 时间维度分析 — 评估期末集中交易风险"
+                ),
+                order=1,
+                data={},
+            )
+        )
+
+        # 二、风险识别结果
+        if subject_profiles:
+            profile_lines = [
+                "| 科目代码 | 科目名称 | 风险等级 | 风险评分 |",
+                "|----------|----------|----------|----------|",
+            ]
+            for sp in subject_profiles:
+                profile_lines.append(
+                    f"| {sp['code']} | {sp['name']} | {sp['level']} | {sp['score']:.2f} |"
+                )
+            profile_content = "\n".join(profile_lines)
+        else:
+            profile_content = "暂无科目级别风险数据。"
+        sections.append(
+            PaperSection(
+                title="二、风险识别结果",
+                content=(
+                    f"项目整体风险评分：{overall_score:.2f}（{overall_level}）\n\n"
+                    f"科目风险评级：\n{profile_content}"
+                ),
+                order=2,
+                data={"overall_score": overall_score, "overall_level": overall_level},
+            )
+        )
+
+        # 三、风险等级分布
+        dist_lines = ["| 风险等级 | 数量 |", "|----------|------|"]
+        for level, count in risk_dist.items():
+            dist_lines.append(f"| {level} | {count} |")
+        sections.append(
+            PaperSection(
+                title="三、风险等级分布",
+                content="\n".join(dist_lines) if len(dist_lines) > 2 else "暂无风险分布数据。",
+                order=3,
+                data=risk_dist,
+            )
+        )
+
+        # 四、重点关注事项
+        if high_risk_vouchers:
+            focus_lines = ["| 凭证号 | 金额 | 风险评分 |", "|--------|------|----------|"]
+            for v in high_risk_vouchers:
+                focus_lines.append(f"| {v['no']} | {v['amount']:,.2f} | {v['score']:.2f} |")
+            if high_risk_vouchers:
+                focus_lines.append(
+                    f"\n以上列出{len(high_risk_vouchers)}笔高风险凭证，建议重点审查。"
+                )
+            focus_content = "\n".join(focus_lines)
+        else:
+            focus_content = "未发现高风险凭证。"
+        sections.append(
+            PaperSection(
+                title="四、重点关注事项",
+                content=focus_content,
+                order=4,
+                data={"high_risk_count": len(high_risk_vouchers)},
+            )
+        )
+
+        # 五、应对措施
+        if overall_level in ("high_risk", "critical"):
+            measures = "项目整体风险较高，建议：\n1. 扩大抽样范围\n2. 增加实质性测试程序\n3. 重点关注高风险科目\n4. 加强凭证审核"
+        elif overall_level == "medium_risk":
+            measures = "项目存在中等风险，建议：\n1. 按风险等级分层抽样\n2. 对异常交易进行核查\n3. 关注科目间关联性"
+        else:
+            measures = "项目整体风险可控，建议：\n1. 执行常规审计程序\n2. 保持职业谨慎\n3. 持续监控风险变化"
+        sections.append(
+            PaperSection(
+                title="五、应对措施",
+                content=measures,
+                order=5,
+                data={},
+            )
+        )
+
+        paper = WorkingPaper(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            paper_type=PaperType.RISK_ASSESSMENT,
+            title=f"风险评估底稿 - {project_info.get('name', '未知项目')}",
+            sections=sections,
+            ai_description=f"整体风险评分：{overall_score:.2f}（{overall_level}），涉及{len(subject_profiles)}个科目。",
+            status="draft",
+            version=1,
+            created_at=datetime.now(),
+            updated_at=datetime.now(),
+        )
+
+        self._save_paper(paper)
+        return paper
+
+    def generate_audit_adjustment(self, project_id: str) -> WorkingPaper:
+        """
+        生成审计调整底稿
+
+        Args:
+            project_id: 项目ID
+
+        Returns:
+            WorkingPaper: 生成的底稿
+        """
+        project_info = self._get_project_info(project_id)
+
+        with get_db_cursor() as cursor:
+            # 合规预警中的高风险调整事项
+            cursor.execute(
+                """
+                SELECT ca.voucher_no, ca.rule_name, ca.severity, ca.alert_message, v.amount, v.subject_name
+                FROM compliance_alerts ca
+                JOIN vouchers v ON ca.voucher_id = v.id
+                WHERE ca.project_id = ? AND ca.severity IN ('critical', 'high')
+                ORDER BY ca.created_at DESC
+                LIMIT 30
+                """,
+                [project_id],
+            )
+            adjustment_items = [
+                {
+                    "voucher_no": r[0],
+                    "rule": r[1],
+                    "severity": r[2],
+                    "message": r[3],
+                    "amount": float(r[4]) if r[4] else 0,
+                    "subject": r[5] or "",
+                }
+                for r in cursor.fetchall()
+            ]
+
+            # 三单匹配差异
+            cursor.execute(
+                """
+                SELECT invoice_id, amount_difference
+                FROM matching_results
+                WHERE project_id = ? AND amount_difference IS NOT NULL AND ABS(amount_difference) > 0
+                ORDER BY ABS(amount_difference) DESC
+                LIMIT 20
+                """,
+                [project_id],
+            )
+            match_diffs = [
+                {"invoice_no": r[0], "diff": float(r[1]), "status": "unmatched"}
+                for r in cursor.fetchall()
+            ]
+
+        sections = []
+
+        # 一、调整事项汇总
+        total_adjustments = len(adjustment_items)
+        total_match_diffs = len(match_diffs)
+        sections.append(
+            PaperSection(
+                title="一、调整事项汇总",
+                content=(
+                    f"本次审计共发现：\n\n"
+                    f"1. 合规调整事项：{total_adjustments}项\n"
+                    f"2. 三单匹配差异：{total_match_diffs}项\n\n"
+                    f"涉及科目：{len(set(i['subject'] for i in adjustment_items if i['subject']))}个"
+                ),
+                order=1,
+                data={
+                    "compliance_count": total_adjustments,
+                    "match_diff_count": total_match_diffs,
+                },
+            )
+        )
+
+        # 二、调整分录明细
+        if adjustment_items:
+            entry_lines = [
+                "| 凭证号 | 科目 | 原金额 | 调整原因 |",
+                "|--------|------|--------|----------|",
+            ]
+            for item in adjustment_items[:15]:
+                entry_lines.append(
+                    f"| {item['voucher_no']} | {item['subject']} | {item['amount']:,.2f} | {item['rule']} |"
+                )
+            entry_content = "\n".join(entry_lines)
+        else:
+            entry_content = "暂无建议调整分录。"
+        sections.append(
+            PaperSection(
+                title="二、调整分录明细",
+                content=entry_content,
+                order=2,
+                data={},
+            )
+        )
+
+        # 三、调整依据
+        rules_refs = list(set(item["rule"] for item in adjustment_items))
+        basis = "\n".join(f"- {r}" for r in rules_refs) if rules_refs else "暂无调整依据。"
+        sections.append(
+            PaperSection(
+                title="三、调整依据",
+                content=basis,
+                order=3,
+                data={"rules": rules_refs},
+            )
+        )
+
+        # 四、审批情况
+        sections.append(
+            PaperSection(
+                title="四、审批情况",
+                content="以下调整事项待审批确认：\n\n（审批记录由审计负责人填写）",
+                order=4,
+                data={},
+            )
+        )
+
+        # 五、调整后影响分析
+        total_impact = sum(item["amount"] for item in adjustment_items)
+        sections.append(
+            PaperSection(
+                title="五、调整后影响分析",
+                content=(
+                    f"建议调整事项涉及总金额：{total_impact:,.2f}元\n\n"
+                    f"主要影响科目分布：\n"
+                    + "\n".join(
+                        f"- {k}: 共{v}项"
+                        for k, v in {
+                            s: sum(1 for i in adjustment_items if i["subject"] == s)
+                            for s in set(i["subject"] for i in adjustment_items if i["subject"])
+                        }.items()
+                    )
+                    if adjustment_items
+                    else "暂无调整事项。"
+                ),
+                order=5,
+                data={"total_impact": total_impact},
+            )
+        )
+
+        paper = WorkingPaper(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            paper_type=PaperType.AUDIT_ADJUSTMENT,
+            title=f"审计调整底稿 - {project_info.get('name', '未知项目')}",
+            sections=sections,
+            ai_description=f"共发现{total_adjustments}项合规调整事项和{total_match_diffs}项匹配差异。",
+            status="draft",
+            version=1,
+            created_at=datetime.now(),
+            updated_at=datetime.now(),
+        )
+
+        self._save_paper(paper)
+        return paper
+
+    def generate_management_letter(self, project_id: str) -> WorkingPaper:
+        """
+        生成管理建议书
+
+        Args:
+            project_id: 项目ID
+
+        Returns:
+            WorkingPaper: 生成的管理建议书
+        """
+        project_info = self._get_project_info(project_id)
+
+        with get_db_cursor() as cursor:
+            # 全部合规预警按规则聚合
+            cursor.execute(
+                """
+                SELECT rule_name, COUNT(*) as cnt, GROUP_CONCAT(DISTINCT severity) as severities
+                FROM compliance_alerts
+                WHERE project_id = ?
+                GROUP BY rule_name
+                ORDER BY cnt DESC
+                """,
+                [project_id],
+            )
+            findings = [
+                {
+                    "rule": r[0],
+                    "count": r[1],
+                    "severities": r[2].split(",") if r[2] else [],
+                }
+                for r in cursor.fetchall()
+            ]
+
+            # 匹配差异统计
+            cursor.execute(
+                """
+                SELECT COUNT(*) FROM matching_results
+                WHERE project_id = ? AND match_status != 'fully_matched'
+                """,
+                [project_id],
+            )
+            match_issues = cursor.fetchone()[0] or 0
+
+            # 高风险凭证数
+            cursor.execute(
+                "SELECT COUNT(*) FROM vouchers WHERE project_id = ? AND risk_level = 'high_risk'",
+                [project_id],
+            )
+            high_risk_count = cursor.fetchone()[0] or 0
+
+        sections = []
+
+        # 一、概述
+        sections.append(
+            PaperSection(
+                title="一、概述",
+                content=(
+                    f"项目名称：{project_info.get('name', '未知项目')}\n\n"
+                    f"本次审计共发现 {len(findings)} 类合规问题、"
+                    f"{match_issues} 项匹配差异、"
+                    f"{high_risk_count} 笔高风险交易。\n\n"
+                    f"本管理建议书旨在针对审计发现的问题提出改进建议，"
+                    f"协助管理层完善内部控制体系。"
+                ),
+                order=1,
+                data={"total_findings": len(findings)},
+            )
+        )
+
+        # 二、主要发现
+        if findings:
+            finding_lines = [
+                "| 问题类型 | 发生次数 | 严重程度 |",
+                "|----------|----------|----------|",
+            ]
+            for f in findings[:15]:
+                top_sev = max(
+                    f["severities"],
+                    key=lambda s: ["info", "low", "medium", "high", "critical"].index(s),
+                )
+                finding_lines.append(f"| {f['rule']} | {f['count']} | {top_sev} |")
+            findings_content = "\n".join(finding_lines)
+        else:
+            findings_content = "本次审计未发现重大问题。"
+        sections.append(
+            PaperSection(
+                title="二、主要发现",
+                content=findings_content,
+                order=2,
+                data={"findings": findings},
+            )
+        )
+
+        # 三、改进建议
+        if findings:
+            suggestions = []
+            for i, f in enumerate(findings[:8], 1):
+                suggestions.append(
+                    f"{i}. {f['rule']}：建议完善相关审批流程和内部控制措施，减少{f['count']}次同类问题发生。"
+                )
+            suggestions_content = "\n\n".join(suggestions)
+        else:
+            suggestions_content = "整体控制环境良好，建议持续保持现有控制措施。"
+        sections.append(
+            PaperSection(
+                title="三、改进建议",
+                content=suggestions_content,
+                order=3,
+                data={},
+            )
+        )
+
+        # 四、风险评估
+        risk_summary = f"""
+经综合评估：
+- 合规风险：{"较高" if len(findings) > 5 else "中等" if len(findings) > 0 else "较低"}
+- 匹配差异风险：{"较高" if match_issues > 10 else "中等" if match_issues > 0 else "较低"}
+- 交易风险：{"较高" if high_risk_count > 5 else "中等" if high_risk_count > 0 else "较低"}
+
+建议管理层根据问题严重程度制定整改计划，明确整改责任人和完成时限。
+"""
+        sections.append(
+            PaperSection(
+                title="四、风险评估",
+                content=risk_summary.strip(),
+                order=4,
+                data={
+                    "findings_count": len(findings),
+                    "match_issues": match_issues,
+                    "high_risk_count": high_risk_count,
+                },
+            )
+        )
+
+        # 五、后续跟踪
+        sections.append(
+            PaperSection(
+                title="五、后续跟踪",
+                content=(
+                    "建议建立以下跟踪机制：\n\n"
+                    "1. 月度整改进展汇报\n"
+                    "2. 季度内部控制自评\n"
+                    "3. 半年后审计跟踪复查\n\n"
+                    "（后续跟踪记录由审计负责人填写）"
+                ),
+                order=5,
+                data={},
+            )
+        )
+
+        paper = WorkingPaper(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            paper_type=PaperType.MANAGEMENT_LETTER,
+            title=f"管理建议书 - {project_info.get('name', '未知项目')}",
+            sections=sections,
+            ai_description=f"发现{len(findings)}类问题、{match_issues}项匹配差异、{high_risk_count}笔高风险交易。",
+            status="draft",
+            version=1,
+            created_at=datetime.now(),
+            updated_at=datetime.now(),
+        )
+
+        self._save_paper(paper)
         return paper
 
     def _get_project_info(self, project_id: str) -> dict[str, Any]:

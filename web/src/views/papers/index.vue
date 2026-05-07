@@ -85,7 +85,16 @@
       </template>
       <div class="paper-preview">
         <h3>{{ selectedPaper.title }}</h3>
-        <div class="paper-content">{{ selectedPaper.ai_description }}</div>
+        <div v-if="selectedPaper.sections && selectedPaper.sections.length > 0">
+          <div v-for="section in selectedPaper.sections" :key="section.order" class="section-block">
+            <h4 class="section-title">{{ section.title }}</h4>
+            <pre class="section-content">{{ section.content }}</pre>
+          </div>
+        </div>
+        <div v-if="selectedPaper.ai_description" class="ai-description">
+          <h4>AI 审计说明</h4>
+          <pre class="section-content">{{ selectedPaper.ai_description }}</pre>
+        </div>
       </div>
     </el-card>
 
@@ -149,7 +158,10 @@ const paperTypes = [
   { value: 'sampling_summary', label: '抽样情况汇总表' },
   { value: 'substantive_test', label: '实质性程序测试底稿' },
   { value: 'compliance_test', label: '合规性测试底稿' },
-  { value: 'risk_assessment', label: '风险评估底稿' }
+  { value: 'risk_assessment', label: '风险评估底稿' },
+  { value: 'three_way_match', label: '三单匹配核对底稿' },
+  { value: 'audit_adjustment', label: '审计调整底稿' },
+  { value: 'management_letter', label: '管理建议书' }
 ]
 
 const subjectOptions = ref([])
@@ -165,7 +177,10 @@ const getPaperTypeLabel = (type) => {
     sampling_summary: '抽样汇总',
     substantive_test: '实质性测试',
     compliance_test: '合规性测试',
-    risk_assessment: '风险评估'
+    risk_assessment: '风险评估',
+    three_way_match: '三单匹配',
+    audit_adjustment: '审计调整',
+    management_letter: '管理建议书'
   }
   return labels[type] || type
 }
@@ -365,6 +380,32 @@ onMounted(async () => {
   .paper-content {
     color: $text-regular;
     line-height: 1.8;
+  }
+
+  .section-block {
+    margin-bottom: $spacing-lg;
+    padding-bottom: $spacing-md;
+    border-bottom: 1px solid $border-lighter;
+  }
+
+  .section-title {
+    margin-bottom: $spacing-sm;
+    color: $text-primary;
+    font-size: $font-size-lg;
+  }
+
+  .section-content {
+    color: $text-regular;
+    line-height: 1.8;
+    white-space: pre-wrap;
+    font-family: inherit;
+    margin: 0;
+  }
+
+  .ai-description {
+    margin-top: $spacing-md;
+    padding-top: $spacing-md;
+    border-top: 2px solid $border-lighter;
   }
 }
 

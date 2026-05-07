@@ -1270,30 +1270,18 @@ const executeLayeredSampling = async () => {
       useAi
     )
 
-    ElMessage.success(result.message || '分层抽样执行成功')
+    ElMessage.success(
+      `抽样完成：高风险${result.high_risk_count}笔，` +
+      `中风险${result.medium_risk_count}笔，` +
+      `低风险${result.low_risk_count}笔，` +
+      `共${result.total_sample_size}笔样本` +
+      (useAi ? '（AI增强模式）' : '（规则模式）')
+    )
 
-    // 显示抽样结果摘要
-    ElMessageBox.alert(
-      `抽样完成！\n\n` +
-      `• 高风险样本：${result.high_risk_count} 笔\n` +
-      `• 中风险样本：${result.medium_risk_count} 笔\n` +
-      `• 低风险样本：${result.low_risk_count} 笔\n` +
-      `• 总样本量：${result.total_sample_size} 笔\n\n` +
-      (useAi ? '（使用AI增强模式）' : '（使用规则模式）'),
-      '抽样结果',
-      {
-        confirmButtonText: '查看抽样清单',
-        type: 'success'
-      }
-    ).then(() => {
-      // 跳转到抽样清单页面
+    // 1.5秒后自动跳转到抽样结果列表页
+    setTimeout(() => {
       router.push('/sampling/results')
-    }).catch(() => {
-      // 用户关闭对话框，不做任何操作
-    })
-
-    // 重新加载分层抽样建议以更新数据
-    await loadLayeredSampling()
+    }, 1500)
   } catch (error) {
     console.error(error)
     ElMessage.error(error.response?.data?.detail || '执行分层抽样失败')

@@ -645,6 +645,19 @@ export const paperApi = {
   }
 }
 
+// 三单匹配API
+export const matchingApi = {
+  // 执行匹配
+  execute(projectId) {
+    return request.post(`/projects/${projectId}/matching/execute`)
+  },
+
+  // 获取匹配结果
+  getResults(projectId, params) {
+    return request.get(`/projects/${projectId}/matching/results`, { params })
+  }
+}
+
 // 审计轨迹API
 export const auditTrailApi = {
   // 查询轨迹

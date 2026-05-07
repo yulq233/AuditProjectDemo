@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from app.core.database import get_db_cursor
+from app.core.database import get_db, get_db_cursor
 from app.services.risk_profile_service import RiskLevel, RiskProfile
 
 
