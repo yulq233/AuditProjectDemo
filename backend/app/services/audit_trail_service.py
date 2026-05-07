@@ -2,18 +2,20 @@
 审计轨迹服务
 完整记录每一笔样本的"为什么抽、如何抽、结果如何"
 """
+
 import json
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-import uuid
+from typing import Any
 
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
 
 
 class AuditAction(str, Enum):
     """审计动作类型"""
+
     # 项目相关
     PROJECT_CREATED = "project.created"
     PROJECT_UPDATED = "project.updated"
@@ -59,15 +61,16 @@ class AuditAction(str, Enum):
 @dataclass
 class AuditEvent:
     """审计事件"""
+
     action: AuditAction
     target_type: str
     target_id: str
     user_id: str
     user_name: str
-    reason: str              # 为什么
-    method: str              # 如何做
-    result: str              # 结果如何
-    details: Dict[str, Any]  # 详细信息
+    reason: str  # 为什么
+    method: str  # 如何做
+    result: str  # 结果如何
+    details: dict[str, Any]  # 详细信息
     ip_address: str = ""
     session_id: str = ""
 
@@ -75,6 +78,7 @@ class AuditEvent:
 @dataclass
 class AuditRecord:
     """审计记录"""
+
     id: str
     project_id: str
     action: str
@@ -85,7 +89,7 @@ class AuditRecord:
     reason: str
     method: str
     result: str
-    details: Dict[str, Any]
+    details: dict[str, Any]
     ip_address: str
     session_id: str
     created_at: datetime
@@ -119,11 +123,7 @@ class AuditTrail:
                     pass
                 get_db().commit()
 
-    def record(
-        self,
-        project_id: str,
-        event: AuditEvent
-    ) -> str:
+    def record(self, project_id: str, event: AuditEvent) -> str:
         """
         记录审计事件
 
@@ -141,14 +141,15 @@ class AuditTrail:
             cursor.execute(
                 """
                 INSERT INTO audit_trail
-                (id, project_id, user_id, action, target_type, target_id,
+                (id, project_id, user_id, user_name, action, target_type, target_id,
                  details, reason, method, result, ip_address, session_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     record_id,
                     project_id,
                     event.user_id,
+                    event.user_name,
                     event.action.value,
                     event.target_type,
                     event.target_id,
@@ -158,8 +159,8 @@ class AuditTrail:
                     event.result,
                     event.ip_address,
                     event.session_id,
-                    now
-                ]
+                    now,
+                ],
             )
             get_db().commit()
 
@@ -172,7 +173,7 @@ class AuditTrail:
         voucher_id: str,
         rule_name: str,
         user_id: str,
-        user_name: str
+        user_name: str,
     ):
         """
         记录抽样创建
@@ -194,10 +195,7 @@ class AuditTrail:
             reason=f"根据规则【{rule_name}】抽取",
             method="系统自动抽样",
             result="样本创建成功",
-            details={
-                "voucher_id": voucher_id,
-                "rule_name": rule_name
-            }
+            details={"voucher_id": voucher_id, "rule_name": rule_name},
         )
 
         self.record(project_id, event)
@@ -209,7 +207,7 @@ class AuditTrail:
         review_result: str,
         user_id: str,
         user_name: str,
-        notes: str = ""
+        notes: str = "",
     ):
         """
         记录样本复核
@@ -231,10 +229,7 @@ class AuditTrail:
             reason="执行审计程序复核",
             method="人工复核",
             result=review_result,
-            details={
-                "notes": notes,
-                "review_result": review_result
-            }
+            details={"notes": notes, "review_result": review_result},
         )
 
         self.record(project_id, event)
@@ -246,7 +241,7 @@ class AuditTrail:
         success_count: int,
         fail_count: int,
         user_id: str,
-        user_name: str
+        user_name: str,
     ):
         """
         记录凭证导入
@@ -271,8 +266,8 @@ class AuditTrail:
             details={
                 "file_name": file_name,
                 "success_count": success_count,
-                "fail_count": fail_count
-            }
+                "fail_count": fail_count,
+            },
         )
 
         self.record(project_id, event)
@@ -285,7 +280,7 @@ class AuditTrail:
         matched_count: int,
         total_count: int,
         user_id: str = "system",
-        user_name: str = "系统"
+        user_name: str = "系统",
     ):
         """
         记录规则执行
@@ -311,8 +306,8 @@ class AuditTrail:
             details={
                 "rule_name": rule_name,
                 "matched_count": matched_count,
-                "total_count": total_count
-            }
+                "total_count": total_count,
+            },
         )
 
         self.record(project_id, event)
@@ -323,7 +318,7 @@ class AuditTrail:
         analysis_type: str,
         voucher_count: int,
         user_id: str = "system",
-        user_name: str = "系统"
+        user_name: str = "系统",
     ):
         """
         记录AI分析
@@ -344,10 +339,7 @@ class AuditTrail:
             reason=f"执行AI{analysis_type}分析",
             method="AI模型分析",
             result=f"完成{voucher_count}条凭证分析",
-            details={
-                "analysis_type": analysis_type,
-                "voucher_count": voucher_count
-            }
+            details={"analysis_type": analysis_type, "voucher_count": voucher_count},
         )
 
         self.record(project_id, event)
@@ -359,7 +351,7 @@ class AuditTrail:
         assignee_name: str,
         sample_count: int,
         user_id: str,
-        user_name: str
+        user_name: str,
     ):
         """
         记录任务分派
@@ -381,10 +373,7 @@ class AuditTrail:
             reason="分派审计任务",
             method="任务分派系统",
             result=f"已分派给{assignee_name}，共{sample_count}个样本",
-            details={
-                "assignee_name": assignee_name,
-                "sample_count": sample_count
-            }
+            details={"assignee_name": assignee_name, "sample_count": sample_count},
         )
 
         self.record(project_id, event)
@@ -395,7 +384,7 @@ class AuditTrail:
         paper_id: str,
         paper_type: str,
         user_id: str = "system",
-        user_name: str = "系统"
+        user_name: str = "系统",
     ):
         """
         记录底稿生成
@@ -416,9 +405,7 @@ class AuditTrail:
             reason="生成审计工作底稿",
             method="系统自动生成",
             result=f"生成{paper_type}类型底稿",
-            details={
-                "paper_type": paper_type
-            }
+            details={"paper_type": paper_type},
         )
 
         self.record(project_id, event)
@@ -426,10 +413,10 @@ class AuditTrail:
     def record_compliance_check(
         self,
         project_id: str,
-        rule_codes: List[str],
+        rule_codes: list[str],
         alert_count: int,
         user_id: str = "system",
-        user_name: str = "系统"
+        user_name: str = "系统",
     ):
         """
         记录合规检查
@@ -450,10 +437,7 @@ class AuditTrail:
             reason="执行合规性检查",
             method="合规检查规则引擎",
             result=f"检查完成，发现{alert_count}项预警",
-            details={
-                "rule_codes": rule_codes,
-                "alert_count": alert_count
-            }
+            details={"rule_codes": rule_codes, "alert_count": alert_count},
         )
 
         self.record(project_id, event)
@@ -467,8 +451,8 @@ class AuditTrail:
         action: AuditAction = None,
         target_type: str = None,
         page: int = 1,
-        page_size: int = 50
-    ) -> List[AuditRecord]:
+        page_size: int = 50,
+    ) -> list[AuditRecord]:
         """
         查询审计轨迹
 
@@ -515,14 +499,14 @@ class AuditTrail:
 
             cursor.execute(
                 f"""
-                SELECT id, project_id, user_id, action, target_type, target_id,
+                SELECT id, project_id, user_id, user_name, action, target_type, target_id,
                        details, reason, method, result, ip_address, session_id, created_at
                 FROM audit_trail
                 WHERE {where_clause}
                 ORDER BY created_at DESC
                 LIMIT ? OFFSET ?
                 """,
-                params + [page_size, offset]
+                params + [page_size, offset],
             )
             rows = cursor.fetchall()
 
@@ -531,26 +515,22 @@ class AuditTrail:
                     id=row[0],
                     project_id=row[1],
                     user_id=row[2],
-                    action=row[3],
-                    target_type=row[4],
-                    target_id=row[5],
-                    user_name="",  # 从details获取
-                    reason=row[7] or "",
-                    method=row[8] or "",
-                    result=row[9] or "",
-                    details=json.loads(row[6]) if isinstance(row[6], str) else row[6],
-                    ip_address=row[10] or "",
-                    session_id=row[11] or "",
-                    created_at=row[12]
+                    user_name=row[3] or "",
+                    action=row[4],
+                    target_type=row[5],
+                    target_id=row[6],
+                    reason=row[8] or "",
+                    method=row[9] or "",
+                    result=row[10] or "",
+                    details=json.loads(row[7]) if isinstance(row[7], str) else row[7],
+                    ip_address=row[11] or "",
+                    session_id=row[12] or "",
+                    created_at=row[13],
                 )
                 for row in rows
             ]
 
-    def get_sample_trail(
-        self,
-        project_id: str,
-        sample_id: str
-    ) -> List[AuditRecord]:
+    def get_sample_trail(self, project_id: str, sample_id: str) -> list[AuditRecord]:
         """
         获取样本的完整轨迹
 
@@ -561,19 +541,11 @@ class AuditTrail:
         Returns:
             List[AuditRecord]: 审计记录列表
         """
-        return self.query(
-            project_id=project_id,
-            target_type="sample",
-            page_size=100
-        )
+        return self.query(project_id=project_id, target_type="sample", page_size=100)
 
     def get_user_activity(
-        self,
-        project_id: str,
-        user_id: str,
-        start_date: datetime = None,
-        end_date: datetime = None
-    ) -> List[AuditRecord]:
+        self, project_id: str, user_id: str, start_date: datetime = None, end_date: datetime = None
+    ) -> list[AuditRecord]:
         """
         获取用户活动记录
 
@@ -591,15 +563,12 @@ class AuditTrail:
             user_id=user_id,
             start_date=start_date,
             end_date=end_date,
-            page_size=100
+            page_size=100,
         )
 
     def get_statistics(
-        self,
-        project_id: str,
-        start_date: datetime = None,
-        end_date: datetime = None
-    ) -> Dict[str, Any]:
+        self, project_id: str, start_date: datetime = None, end_date: datetime = None
+    ) -> dict[str, Any]:
         """
         获取审计轨迹统计
 
@@ -626,10 +595,7 @@ class AuditTrail:
             where_clause = " AND ".join(conditions)
 
             # 总记录数
-            cursor.execute(
-                f"SELECT COUNT(*) FROM audit_trail WHERE {where_clause}",
-                params
-            )
+            cursor.execute(f"SELECT COUNT(*) FROM audit_trail WHERE {where_clause}", params)
             total_count = cursor.fetchone()[0]
 
             # 按动作统计
@@ -641,7 +607,7 @@ class AuditTrail:
                 GROUP BY action
                 ORDER BY cnt DESC
                 """,
-                params
+                params,
             )
             by_action = {row[0]: row[1] for row in cursor.fetchall()}
 
@@ -655,7 +621,7 @@ class AuditTrail:
                 ORDER BY cnt DESC
                 LIMIT 10
                 """,
-                params
+                params,
             )
             by_user = {row[0]: row[1] for row in cursor.fetchall()}
 
@@ -669,7 +635,7 @@ class AuditTrail:
                 ORDER BY date DESC
                 LIMIT 30
                 """,
-                params
+                params,
             )
             by_date = {str(row[0]): row[1] for row in cursor.fetchall()}
 
@@ -677,15 +643,12 @@ class AuditTrail:
                 "total_count": total_count,
                 "by_action": by_action,
                 "by_user": by_user,
-                "by_date": by_date
+                "by_date": by_date,
             }
 
     def export_trail(
-        self,
-        project_id: str,
-        start_date: datetime = None,
-        end_date: datetime = None
-    ) -> List[Dict[str, Any]]:
+        self, project_id: str, start_date: datetime = None, end_date: datetime = None
+    ) -> list[dict[str, Any]]:
         """
         导出审计轨迹
 
@@ -698,10 +661,7 @@ class AuditTrail:
             List[Dict]: 导出数据
         """
         records = self.query(
-            project_id=project_id,
-            start_date=start_date,
-            end_date=end_date,
-            page_size=10000
+            project_id=project_id, start_date=start_date, end_date=end_date, page_size=10000
         )
 
         return [
@@ -716,7 +676,7 @@ class AuditTrail:
                 "method": r.method,
                 "result": r.result,
                 "ip_address": r.ip_address,
-                "created_at": str(r.created_at)
+                "created_at": str(r.created_at),
             }
             for r in records
         ]
