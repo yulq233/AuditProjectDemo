@@ -7,20 +7,21 @@ import json
 import logging
 import os
 import shutil
-import time
 import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
-
-logger = logging.getLogger(__name__)
-
 
 from app.core.config import settings
 from app.core.database import get_db, get_db_cursor
+from app.services.audit_trail_service import AuditAction, AuditEvent, audit_trail
+from app.services.risk_profile_service import risk_profile_generator
+from app.services.sampling_strategy_service import sampling_strategy_recommender
 from app.services.voucher_risk_service import voucher_risk_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -243,64 +244,6 @@ def calculate_risk_details(
     return {"risk_level": risk_level, "risk_factors": risk_factors, "explanation": explanation}
 
 
-async def analyze_vouchers_with_ai(
-    voucher_ids: list[str], project_id: str
-) -> dict[str, dict[str, Any]]:
-    """使用AI分析凭证风险（统一使用voucher_risk_service，与风险画像保持一致）
-
-    Args:
-        voucher_ids: 凭证ID列表
-        project_id: 项目ID
-
-    Returns:
-        字典，key为voucher_id，value为风险评估结果
-    """
-    start_time = time.time()
-    logger.info("[AI分析] ========== 开始分析（统一服务） ==========")
-    logger.info(f"[AI分析] 项目ID: {project_id}")
-    logger.info(f"[AI分析] 凭证ID数量: {len(voucher_ids)}")
-
-    try:
-        # 使用voucher_risk_service进行AI分析（与风险画像执行分层抽样使用相同服务）
-        filters = {"voucher_ids": voucher_ids} if voucher_ids else None
-        results_list = await voucher_risk_service.batch_analyze_vouchers(
-            project_id=project_id, filters=filters, use_ai=True
-        )
-
-        # 构建结果字典
-        results = {}
-        for result in results_list:
-            results[result.voucher_id] = {
-                "risk_score": result.risk_score,
-                "risk_level": result.risk_level,
-                "risk_factors": result.risk_factors,
-                "risk_tags": getattr(result, "risk_tags", []) or [],
-                "explanation": result.explanation,
-                "ai_risk_explanation": getattr(result, "ai_risk_explanation", ""),
-                "ai_audit_attention": getattr(result, "ai_audit_attention", []) or [],
-                "confidence": 0.8,  # 统一使用默认置信度
-            }
-            logger.debug(
-                f"[AI分析] 凭证 {result.voucher_id}: 风险={result.risk_level}, 分数={result.risk_score}"
-            )
-
-        elapsed = time.time() - start_time
-        logger.info(
-            f"[AI分析] ========== 分析成功，共 {len(results)} 条，耗时: {elapsed:.2f}秒 =========="
-        )
-        return results
-
-    except Exception as e:
-        elapsed = time.time() - start_time
-        logger.error(f"[AI分析] ❌ 失败! 耗时: {elapsed:.2f}秒")
-        logger.error(f"[AI分析] 错误类型: {type(e).__name__}")
-        logger.error(f"[AI分析] 错误详情: {str(e)}")
-        import traceback
-
-        logger.error(f"[AI分析] 堆栈跟踪:\n{traceback.format_exc()}")
-        return {}
-
-
 class SampleResponse(BaseModel):
     """抽样结果"""
 
@@ -316,6 +259,10 @@ class SampleResponse(BaseModel):
     risk_factors: list[str] | None
     explanation: str | None = None
     reason: str | None
+    test_status: str | None = None
+    ai_test_result: str | None = None
+    misstatement_amount: float | None = None
+    tested_at: str | None = None
 
 
 class SamplingResultResponse(BaseModel):
@@ -414,7 +361,8 @@ async def create_sampling_rule(project_id: str, rule: SamplingRuleCreate):
 
         cursor.execute(
             """
-            INSERT INTO sampling_rules (id, project_id, name, rule_type, rule_config, is_active, created_at)
+            INSERT INTO sampling_rules
+                (id, project_id, name, rule_type, rule_config, is_active, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             [
@@ -428,6 +376,22 @@ async def create_sampling_rule(project_id: str, rule: SamplingRuleCreate):
             ],
         )
         get_db().commit()
+
+        # 记录审计轨迹：规则创建
+        audit_trail.record(
+            project_id=project_id,
+            event=AuditEvent(
+                action=AuditAction.RULE_CREATED,
+                target_type="rule",
+                target_id=rule_id,
+                user_id="system",
+                user_name="系统",
+                reason=f"创建{rule.rule_type}类型抽样规则",
+                method="手动创建",
+                result="规则创建成功",
+                details={"name": rule.name, "rule_type": rule.rule_type},
+            ),
+        )
 
         return SamplingRuleResponse(
             id=rule_id,
@@ -502,8 +466,257 @@ async def delete_sampling_rule(project_id: str, rule_id: str):
         return {"message": "规则删除成功"}
 
 
+# ==================== 后台AI分析 ====================
+
+
+def _compute_risk_score_from_analysis(risk_level: str | None, confidence: float | None) -> int:
+    """从AI测试结果的risk_level和confidence估算风险分数"""
+    base = {"high": 75, "medium": 50, "low": 25}.get(risk_level, 30) if risk_level else 30
+    cf = float(confidence) if confidence else 0.5
+    return int(base * (0.5 + cf))
+
+
+def _compute_default_risk(amount: float, voucher_data: dict | None = None) -> dict:
+    """基于金额计算默认风险（降级方案），用于立即返回"""
+    risk_score = 30
+    if amount > 100000:
+        risk_score = 80
+    elif amount > 50000:
+        risk_score = 60
+    elif amount > 10000:
+        risk_score = 40
+
+    if voucher_data:
+        risk_details = calculate_risk_details(risk_score, amount, voucher_data)
+        # 将规则风险因素转换为risk_tags格式
+        risk_tags = []
+        for factor in risk_details["risk_factors"]:
+            tag_name = factor.split("（")[0].strip() if "（" in factor else factor.strip()
+            risk_tags.append(
+                {
+                    "tag_code": tag_name,
+                    "tag_name": tag_name,
+                    "tag_category": "规则识别",
+                    "severity": "medium",
+                    "details": factor,
+                }
+            )
+        return {
+            "risk_score": risk_score,
+            "risk_level": risk_details["risk_level"],
+            "risk_factors": [],
+            "risk_tags": risk_tags,
+            "explanation": risk_details["explanation"],
+        }
+    else:
+        risk_level = "high" if risk_score >= 70 else ("medium" if risk_score >= 40 else "low")
+        return {
+            "risk_score": risk_score,
+            "risk_level": risk_level,
+            "risk_factors": [],
+            "risk_tags": [],
+            "explanation": "",
+        }
+
+
+def _simplify_tag_name(raw: str, max_len: int = 15) -> str:
+    """简化风险标签名：截断过长文本，保留核心关键词"""
+    import re
+
+    if not raw:
+        return ""
+    # 去掉间隔号
+    name = raw.strip().replace("·", "").rstrip(".。,，;；:：")
+    if len(name) <= max_len:
+        return name
+    # 按标点截取第一段
+    name = re.split(r"[，,。；;：:]", name)[0].strip()
+    if len(name) <= max_len:
+        return name
+    return name[:max_len] + "…"
+
+
+def _simplify_risk_tags(tags: list[dict] | None) -> list[dict] | None:
+    """读取时简化风险标签名，确保旧数据也能正确展示"""
+    if not tags:
+        return tags
+    for tag in tags:
+        if isinstance(tag, dict):
+            name = tag.get("tag_name", tag.get("name", ""))
+            simplified = _simplify_tag_name(name)
+            tag["tag_name"] = simplified
+            tag["name"] = simplified
+    return tags
+
+
+async def _async_ai_analysis(
+    project_id: str, record_id: str, voucher_ids: list[str], rule_name: str
+):
+    """后台执行AI风险分析并更新样本（优先使用缓存数据）"""
+    logger.info(f"[后台AI分析] 开始: record={record_id}, 凭证数={len(voucher_ids)}")
+    try:
+        ai_results = await voucher_risk_service.get_or_analyze_vouchers(project_id, voucher_ids)
+        cache_hits = sum(1 for v in ai_results.values() if v.get("from_cache"))
+        logger.info(
+            f"[后台AI分析] 获取 {len(ai_results)} 条结果"
+            f"（缓存命中 {cache_hits}，AI分析 {len(ai_results) - cache_hits}）"
+        )
+
+        high_risk_count = 0
+        medium_risk_count = 0
+        low_risk_count = 0
+
+        with get_db_cursor() as cursor:
+            for vid, ai_result in ai_results.items():
+                risk_score = ai_result.get("risk_score")
+                risk_level = ai_result.get("risk_level")
+                risk_tags_raw = ai_result.get("risk_tags", [])
+                rule_risk_factors = ai_result.get("risk_factors", [])
+                explanation = ai_result.get("explanation", "")
+
+                # 序列化risk_tags，并简化过长的标签名
+                risk_tags = []
+                for tag in risk_tags_raw:
+                    if isinstance(tag, dict):
+                        name = tag.get("tag_name", tag.get("name", ""))
+                        tag["tag_name"] = _simplify_tag_name(name)
+                        tag["name"] = tag["tag_name"]
+                        risk_tags.append(tag)
+                    elif hasattr(tag, "__dataclass_fields__"):
+                        d = dataclasses.asdict(tag)
+                        name = d.get("tag_name", d.get("name", ""))
+                        d["tag_name"] = _simplify_tag_name(name)
+                        d["name"] = d["tag_name"]
+                        risk_tags.append(d)
+
+                for factor in rule_risk_factors:
+                    if factor.startswith("AI分析:") or factor.startswith("AI建议:"):
+                        continue
+                    tag_name = factor.split("（")[0].strip() if "（" in factor else factor.strip()
+                    tag_name = _simplify_tag_name(tag_name)
+                    if not any(
+                        t.get("tag_name") == tag_name or t.get("name") == tag_name
+                        for t in risk_tags
+                    ):
+                        risk_tags.append(
+                            {
+                                "tag_code": tag_name,
+                                "tag_name": tag_name,
+                                "tag_category": "规则识别",
+                                "severity": "medium",
+                                "details": factor,
+                            }
+                        )
+
+                risk_factors = []
+                # 保留缓存中已有的 AI 分析因子
+                for factor in rule_risk_factors:
+                    if factor.startswith("AI分析:") or factor.startswith("AI建议:"):
+                        risk_factors.append(factor)
+                # get_or_analyze_vouchers 返回 risk_factors 列表，已含"AI分析:"和"AI建议:"前缀
+                # 也可能返回 explanation 字段
+                result_risk_factors = ai_result.get("risk_factors", [])
+                for factor in result_risk_factors:
+                    if (
+                        factor.startswith("AI分析:") or factor.startswith("AI建议:")
+                    ) and factor not in risk_factors:
+                        risk_factors.append(factor)
+                # 兼容旧字段名
+                if not any(f.startswith("AI分析:") for f in risk_factors):
+                    ai_explanation = ai_result.get("ai_risk_explanation", "") or ai_result.get(
+                        "explanation", ""
+                    )
+                    if ai_explanation:
+                        risk_factors.append(f"AI分析: {ai_explanation}")
+                if not any(f.startswith("AI建议:") for f in risk_factors):
+                    ai_attention = ai_result.get("ai_audit_attention", []) or ai_result.get(
+                        "audit_attention", []
+                    )
+                    for attention in ai_attention:
+                        if attention:
+                            risk_factors.append(f"AI建议: {attention}")
+
+                if risk_score is None:
+                    risk_score = 30
+
+                if risk_level in ("high", "medium", "low"):
+                    pass
+                else:
+                    risk_level = (
+                        "high" if risk_score >= 70 else ("medium" if risk_score >= 40 else "low")
+                    )
+
+                if risk_level == "high":
+                    high_risk_count += 1
+                elif risk_level == "medium":
+                    medium_risk_count += 1
+                else:
+                    low_risk_count += 1
+
+                cursor.execute(
+                    """UPDATE samples
+                       SET risk_score=?, risk_level=?, risk_factors=?, risk_tags=?, explanation=?
+                       WHERE voucher_id=? AND record_id=?""",
+                    [
+                        risk_score,
+                        risk_level,
+                        json.dumps(risk_factors, ensure_ascii=False) if risk_factors else None,
+                        json.dumps(risk_tags, ensure_ascii=False) if risk_tags else None,
+                        explanation,
+                        vid,
+                        record_id,
+                    ],
+                )
+
+            cursor.execute(
+                "UPDATE sampling_records "
+                "SET high_risk_count=?, medium_risk_count=?, "
+                "low_risk_count=?, status='completed' WHERE id=?",
+                [high_risk_count, medium_risk_count, low_risk_count, record_id],
+            )
+            get_db().commit()
+
+        logger.info(f"[后台AI分析] 完成: record={record_id}")
+    except Exception as e:
+        logger.error(f"[后台AI分析] 失败: record={record_id}, error={e}")
+        # AI分析失败，仍标记为completed（降级风险数据已在写入时保存）
+        try:
+            with get_db_cursor() as cursor:
+                cursor.execute(
+                    "UPDATE sampling_records SET status='completed' WHERE id=?", [record_id]
+                )
+                get_db().commit()
+        except Exception:
+            pass
+
+
+@router.get("/projects/{project_id}/sampling-status/{record_id}")
+async def get_sampling_status(project_id: str, record_id: str):
+    """查询抽样执行状态（用于前端轮询AI分析进度）"""
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            "SELECT status, sample_size, high_risk_count, "
+            "medium_risk_count, low_risk_count "
+            "FROM sampling_records WHERE id=? AND project_id=?",
+            [record_id, project_id],
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="抽样记录不存在")
+        return {
+            "status": row[0],
+            "sample_size": row[1],
+            "high_risk_count": row[2],
+            "medium_risk_count": row[3],
+            "low_risk_count": row[4],
+            "ai_completed": row[0] == "completed",
+        }
+
+
 @router.post("/projects/{project_id}/sampling/execute", response_model=SamplingResultResponse)
-async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
+async def execute_sampling(
+    project_id: str, request: SamplingExecuteRequest, background_tasks: BackgroundTasks
+):
     """执行抽凭"""
     with get_db_cursor() as cursor:
         # 验证项目存在
@@ -513,7 +726,8 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
 
         # 获取规则
         cursor.execute(
-            "SELECT id, name, rule_type, rule_config FROM sampling_rules WHERE id = ? AND project_id = ?",
+            "SELECT id, name, rule_type, rule_config "
+            "FROM sampling_rules WHERE id = ? AND project_id = ?",
             [request.rule_id, project_id],
         )
         rule_row = cursor.fetchone()
@@ -616,7 +830,7 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
 
         elif rule_type == "stratified":
             # 分层抽样
-            stratify_by = rule_config.get("stratify_by", "amount")
+            rule_config.get("stratify_by", "amount")
             layers_config = rule_config.get("layers", [])
 
             logger.info(f"[分层抽样] 分层配置: {layers_config}")
@@ -640,7 +854,9 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
             if all_vouchers:
                 amounts = [float(v[3]) if v[3] else 0 for v in all_vouchers]
                 logger.info(
-                    f"[分层抽样] 凭证金额分布: min={min(amounts):.2f}, max={max(amounts):.2f}, avg={sum(amounts) / len(amounts):.2f}"
+                    f"[分层抽样] 凭证金额分布: "
+                    f"min={min(amounts):.2f}, max={max(amounts):.2f}, "
+                    f"avg={sum(amounts) / len(amounts):.2f}"
                 )
 
             # 按层分组并抽样
@@ -649,7 +865,8 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
 
             # 先分配凭证到层，确保每个凭证只属于一个层
             # 按金额降序排序，优先将凭证分配到高金额层
-            # 注意：SQL返回的列顺序是 id, voucher_no, voucher_date, amount, subject_name, description, counterparty
+            # 注意：SQL返回列顺序是 id, voucher_no, voucher_date,
+            # amount, subject_name, description, counterparty
             # 所以金额在索引3，不是索引2
             sorted_vouchers = sorted(
                 all_vouchers, key=lambda v: float(v[3]) if v[3] else 0, reverse=True
@@ -683,11 +900,13 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
                     in_layer = True
                     if min_amount is not None and amount < min_amount:
                         in_layer = False
-                    if max_amount is not None and amount >= max_amount:
+                    if max_amount is not None and amount > max_amount:
                         in_layer = False
 
                     logger.debug(
-                        f"[分层抽样] 凭证{voucher_no}金额{amount:.2f} vs 层'{layer_name}' [{min_amount}, {max_amount}): in_layer={in_layer}"
+                        f"[分层抽样] 凭证{voucher_no}金额{amount:.2f} "
+                        f"vs 层'{layer_name}' [{min_amount}, {max_amount}): "
+                        f"in_layer={in_layer}"
                     )
 
                     if in_layer:
@@ -700,16 +919,37 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
                     layer_vouchers_lists[assigned_layer].append(v)
                     voucher_assigned[voucher_id] = True
 
-            # 统计未分配的凭证（通常不会有，除非配置覆盖不全）
-            unassigned_count = sum(1 for assigned in voucher_assigned.values() if not assigned)
-            if unassigned_count > 0:
-                # 找出未分配的凭证
-                unassigned_vouchers = [v for v in sorted_vouchers if not voucher_assigned[v[0]]]
-                unassigned_amounts = [
-                    (v[1], float(v[3]) if v[3] else 0) for v in unassigned_vouchers
-                ]
-                logger.warning(f"[分层抽样] ⚠️ {unassigned_count} 张凭证未被分配到任何层")
-                logger.warning(f"[分层抽样] 未分配凭证: {unassigned_amounts}")
+            # 未分配的凭证归入最接近的层（兜底逻辑）
+            unassigned = [v for v in sorted_vouchers if not voucher_assigned[v[0]]]
+            if unassigned:
+                for v in unassigned:
+                    amount = float(v[3]) if v[3] else 0
+                    # 找金额最接近的层
+                    best_layer = 0
+                    best_dist = float("inf")
+                    for layer_idx, layer in enumerate(layers_config):
+                        layer_min = (
+                            layer.get("min_amount")
+                            if layer.get("min_amount") is not None
+                            else layer.get("minAmount", 0)
+                        )
+                        layer_max = (
+                            layer.get("max_amount")
+                            if layer.get("max_amount") is not None
+                            else layer.get("maxAmount")
+                        )
+                        mid = ((layer_min or 0) + (layer_max or amount)) / 2
+                        dist = abs(amount - mid)
+                        if dist < best_dist:
+                            best_dist = dist
+                            best_layer = layer_idx
+                    layer_vouchers_lists[best_layer].append(v)
+                    voucher_assigned[v[0]] = True
+                    logger.info(
+                        f"[分层抽样] 凭证{v[1]}金额{amount:.2f}未命中任何层，"
+                        f"归入层'{layers_config[best_layer].get('name')}'"
+                    )
+                logger.info("[分层抽样] ✅ 所有凭证已分配到各层（含兜底分配）")
             else:
                 logger.info("[分层抽样] ✅ 所有凭证已分配到各层")
 
@@ -739,10 +979,7 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
                 else:
                     raw_sample = len(layer_vouchers) * rate
                     # 四舍五入
-                    if raw_sample < 0.5:
-                        layer_sample_count = 0
-                    else:
-                        layer_sample_count = max(1, round(raw_sample))
+                    layer_sample_count = 0 if raw_sample < 0.5 else max(1, round(raw_sample))
 
                     # 确保不超过层内凭证数
                     layer_sample_count = min(layer_sample_count, len(layer_vouchers))
@@ -759,15 +996,21 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
         if rule_type == "random":
             selected = cursor.fetchall()
 
-        # 创建抽样记录ID（先创建记录用于外键引用）
+        # 创建抽样记录ID
         record_id = str(uuid.uuid4())
         now = datetime.now()
 
-        # 先插入抽样记录（用于外键约束）
+        # 提取凭证ID
+        voucher_ids = [row[0] for row in selected]
+        logger.info(f"[执行抽样] 抽取到 {len(voucher_ids)} 张凭证，写入默认风险数据后立即返回")
+
+        # 插入抽样记录（status=processing，AI分析在后台执行）
         cursor.execute(
             """
-            INSERT INTO sampling_records (id, project_id, rule_id, rule_name, rule_type,
-                                         sample_size, high_risk_count, medium_risk_count, low_risk_count, status, created_at)
+            INSERT INTO sampling_records
+                (id, project_id, rule_id, rule_name, rule_type,
+                 sample_size, high_risk_count, medium_risk_count,
+                 low_risk_count, status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
@@ -780,42 +1023,15 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
                 0,
                 0,
                 0,
-                "completed",
+                "processing",
                 now,
             ],
         )
 
-        # 提取凭证ID用于AI分析
-        voucher_ids = [row[0] for row in selected]
-        logger.info(f"[执行抽样] 抽取到 {len(voucher_ids)} 张凭证，准备调用AI分析")
-        logger.info(
-            f"[执行抽样] 凭证ID列表: {voucher_ids[:5]}{'...' if len(voucher_ids) > 5 else ''}"
-        )
-
-        # 调用AI风险分析
-        ai_results = {}
-        try:
-            if voucher_ids:
-                logger.info("[执行抽样] 开始调用 analyze_vouchers_with_ai...")
-                ai_results = await analyze_vouchers_with_ai(voucher_ids, project_id)
-                logger.info(f"[执行抽样] AI分析返回 {len(ai_results)} 条结果")
-                if ai_results:
-                    sample_keys = list(ai_results.keys())[:3]
-                    logger.info(f"[执行抽样] 返回的voucher_id示例: {sample_keys}")
-            else:
-                logger.warning("[执行抽样] 没有凭证需要分析")
-        except Exception as e:
-            logger.error(f"[执行抽样] AI风险分析失败: {str(e)}")
-            import traceback
-
-            logger.error(f"[执行抽样] 堆栈: {traceback.format_exc()}")
-
-        # 统计风险计数
+        # 用默认风险写入样本（AI分析将在后台覆盖）
         high_risk_count = 0
         medium_risk_count = 0
         low_risk_count = 0
-
-        # 保存抽样结果
         samples = []
 
         for row in selected:
@@ -823,107 +1039,21 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
             voucher_id = row[0]
             amount = float(row[3]) if row[3] else 0
 
-            # 优先使用AI分析结果，否则使用基于金额的降级方案
-            if voucher_id in ai_results:
-                logger.info(f"[执行抽样] ✅ 使用AI结果: {voucher_id}")
-                ai_result = ai_results[voucher_id]
-                risk_score = ai_result.get("risk_score")
-                risk_level = ai_result.get("risk_level")
-                risk_tags_raw = ai_result.get("risk_tags", [])
-                rule_risk_factors = ai_result.get("risk_factors", [])  # 规则标签
-                explanation = ai_result.get("explanation", "")
+            voucher_data = {
+                "voucher_no": row[1],
+                "voucher_date": str(row[2]) if row[2] else None,
+                "amount": amount,
+                "subject_name": row[4],
+                "description": row[5],
+                "counterparty": row[6] if len(row) > 6 else None,
+            }
+            default_risk = _compute_default_risk(amount, voucher_data)
+            risk_score = default_risk["risk_score"]
+            risk_level = default_risk["risk_level"]
+            risk_tags = default_risk["risk_tags"]
+            risk_factors = default_risk["risk_factors"]
+            explanation = default_risk["explanation"]
 
-                # 序列化risk_tags
-                risk_tags = []
-                for tag in risk_tags_raw:
-                    if isinstance(tag, dict):
-                        risk_tags.append(tag)
-                    elif hasattr(tag, "__dataclass_fields__"):
-                        risk_tags.append(dataclasses.asdict(tag))
-
-                # 将规则标签转换为风险标签格式并添加到risk_tags
-                for factor in rule_risk_factors:
-                    # 跳过AI分析和AI建议（这些保留在risk_factors）
-                    if factor.startswith("AI分析:") or factor.startswith("AI建议:"):
-                        continue
-                    # 添加为风险标签（如果没有重复）
-                    tag_name = factor.split("（")[0].strip() if "（" in factor else factor.strip()
-                    if not any(
-                        t.get("tag_name") == tag_name or t.get("name") == tag_name
-                        for t in risk_tags
-                    ):
-                        risk_tags.append(
-                            {
-                                "tag_code": tag_name,
-                                "tag_name": tag_name,
-                                "tag_category": "规则识别",
-                                "severity": "medium",
-                                "details": factor,
-                            }
-                        )
-
-                # risk_factors只保留AI分析和AI建议
-                risk_factors = []
-                ai_explanation = ai_result.get("ai_risk_explanation", "")
-                ai_attention = ai_result.get("ai_audit_attention", [])
-                if ai_explanation:
-                    risk_factors.append(f"AI分析: {ai_explanation}")
-                for attention in ai_attention:
-                    if attention:
-                        risk_factors.append(f"AI建议: {attention}")
-
-                # 如果AI没有返回风险分数，使用金额计算
-                if risk_score is None:
-                    risk_score = 30  # 基础分
-                    if amount > 100000:
-                        risk_score = 80
-                    elif amount > 50000:
-                        risk_score = 60
-                    elif amount > 10000:
-                        risk_score = 40
-            else:
-                logger.info(f"[执行抽样] ⚠️ 使用降级方案: {voucher_id} (不在AI结果中)")
-                # 基于金额计算风险分数
-                risk_score = 30  # 基础分
-                if amount > 100000:
-                    risk_score = 80
-                elif amount > 50000:
-                    risk_score = 60
-                elif amount > 10000:
-                    risk_score = 40
-
-                # 使用降级方案计算风险详情
-                voucher_data = {
-                    "voucher_no": row[1],
-                    "voucher_date": str(row[2]) if row[2] else None,
-                    "amount": amount,
-                    "subject_name": row[4],
-                    "description": row[5],
-                    "counterparty": row[6] if len(row) > 6 else None,
-                }
-                risk_details = calculate_risk_details(risk_score, amount, voucher_data)
-                risk_level = risk_details["risk_level"]
-                rule_risk_factors = risk_details["risk_factors"]
-                explanation = risk_details["explanation"]
-
-                # 将规则标签转换为风险标签格式
-                risk_tags = []
-                for factor in rule_risk_factors:
-                    tag_name = factor.split("（")[0].strip() if "（" in factor else factor.strip()
-                    risk_tags.append(
-                        {
-                            "tag_code": tag_name,
-                            "tag_name": tag_name,
-                            "tag_category": "规则识别",
-                            "severity": "medium",
-                            "details": factor,
-                        }
-                    )
-
-                # 降级方案没有AI分析，risk_factors为空
-                risk_factors = []
-
-            # 统计风险计数
             if risk_level == "high":
                 high_risk_count += 1
             elif risk_level == "medium":
@@ -931,10 +1061,12 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
             else:
                 low_risk_count += 1
 
-            # 插入样本记录
             cursor.execute(
                 """
-                INSERT INTO samples (id, project_id, record_id, rule_id, voucher_id, risk_score, risk_level, risk_factors, risk_tags, explanation, reason, sampled_at)
+                INSERT INTO samples
+                    (id, project_id, record_id, rule_id, voucher_id,
+                     risk_score, risk_level, risk_factors, risk_tags,
+                     explanation, reason, sampled_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
@@ -953,7 +1085,6 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
                 ],
             )
 
-            # 构建样本响应
             samples.append(
                 SampleResponse(
                     id=sample_id,
@@ -970,17 +1101,27 @@ async def execute_sampling(project_id: str, request: SamplingExecuteRequest):
                 )
             )
 
-        # 更新抽样记录的风险统计
+        # 更新默认风险计数
         cursor.execute(
-            """
-            UPDATE sampling_records
-            SET high_risk_count = ?, medium_risk_count = ?, low_risk_count = ?
-            WHERE id = ?
-            """,
+            "UPDATE sampling_records "
+            "SET high_risk_count=?, medium_risk_count=?, "
+            "low_risk_count=? WHERE id=?",
             [high_risk_count, medium_risk_count, low_risk_count, record_id],
         )
 
         get_db().commit()
+
+        # 记录审计轨迹：规则执行
+        audit_trail.record_rule_execution(
+            project_id=project_id,
+            rule_id=rule_id,
+            rule_name=rule_name,
+            matched_count=len(samples),
+            total_count=total_population,
+        )
+
+        # 后台执行AI风险分析
+        background_tasks.add_task(_async_ai_analysis, project_id, record_id, voucher_ids, rule_name)
 
         return SamplingResultResponse(
             rule_id=rule_id,
@@ -1032,7 +1173,8 @@ async def list_samples(
         cursor.execute(
             f"""
             SELECT s.id, s.voucher_id, v.voucher_no, v.amount, v.subject_name,
-                   v.description, s.risk_score, s.reason
+                   v.description, s.risk_score, s.reason,
+                   s.risk_level, s.risk_factors, s.explanation, s.risk_tags
             FROM samples s
             JOIN vouchers v ON s.voucher_id = v.id
             WHERE {where_clause}
@@ -1053,6 +1195,12 @@ async def list_samples(
                 description=row[5],
                 risk_score=float(row[6]) if row[6] else None,
                 reason=row[7],
+                risk_level=row[8],
+                risk_factors=[_simplify_tag_name(f) for f in (json.loads(row[9]) if row[9] else [])]
+                if row[9]
+                else None,
+                explanation=row[10],
+                risk_tags=_simplify_risk_tags(json.loads(row[11]) if row[11] else None),
             )
             for row in rows
         ]
@@ -1101,9 +1249,9 @@ async def export_samples(
         )
 
     except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from None
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"导出失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"导出失败: {str(e)}") from None
 
 
 @router.post("/projects/{project_id}/sampling/stratified-preview")
@@ -1171,7 +1319,7 @@ async def preview_stratified_sampling(project_id: str, config: StratifiedSamplin
 
         # 检查重叠：统计属于多层的凭证
         overlapping_vouchers = 0
-        for voucher_id, layers in voucher_layers.items():
+        for _voucher_id, layers in voucher_layers.items():
             if len(layers) > 1:
                 overlapping_vouchers += 1
 
@@ -1182,7 +1330,7 @@ async def preview_stratified_sampling(project_id: str, config: StratifiedSamplin
             logging.warning(f"分层配置存在重叠: {overlapping_vouchers} 张凭证属于多个层")
 
         # 第二遍：计算样本量
-        for layer_idx, (layer_name, layer_count, min_amount, max_amount, rate) in enumerate(
+        for _layer_idx, (layer_name, layer_count, _min_amount, _max_amount, rate) in enumerate(
             layer_counts
         ):
             # 计算样本数
@@ -1195,10 +1343,7 @@ async def preview_stratified_sampling(project_id: str, config: StratifiedSamplin
                 raw_sample = layer_count * rate
                 # 如果抽样结果小于0.5，且层内凭证数较少，可能不抽样
                 # 但审计中通常至少抽1个
-                if raw_sample < 0.5:
-                    sample_count = 0
-                else:
-                    sample_count = max(1, round(raw_sample))
+                sample_count = 0 if raw_sample < 0.5 else max(1, round(raw_sample))
 
                 # 确保样本数不超过层内凭证数
                 sample_count = min(sample_count, layer_count)
@@ -1356,21 +1501,57 @@ async def get_sampling_record_detail(project_id: str, record_id: str):
 
         # 获取样本明细，从vouchers表获取完整的AI分析结果
         try:
-            cursor.execute(
-                """
+            # 先检查vouchers表是否有ai_analysis列
+            try:
+                cursor.execute("SELECT ai_analysis FROM vouchers LIMIT 0")
+                has_ai_analysis_col = True
+            except Exception:
+                has_ai_analysis_col = False
+
+            if has_ai_analysis_col:
+                cursor.execute(
+                    """
                 SELECT s.id, s.voucher_id, v.voucher_no, v.voucher_date, v.amount, v.subject_name,
                        v.description, v.counterparty, s.risk_score, s.risk_level,
                        s.risk_factors, s.explanation, s.reason,
-                       v.risk_tags, v.ai_analysis
+                       s.risk_tags, s.test_status, s.ai_test_result,
+                       COALESCE(
+                           (SELECT SUM(ms.misstatement_amount)
+                            FROM sample_misstatements ms
+                            WHERE ms.sample_id = s.id), 0
+                       ) AS misstatement_amount,
+                       s.tested_at, v.ai_analysis
                 FROM samples s
                 JOIN vouchers v ON s.voucher_id = v.id
                 WHERE s.record_id = ?
                 ORDER BY s.risk_score DESC NULLS LAST, v.amount DESC
                 """,
-                [record_id],
-            )
-            has_voucher_risk = True
-        except Exception:
+                    [record_id],
+                )
+                has_voucher_risk = True
+            else:
+                cursor.execute(
+                    """
+                SELECT s.id, s.voucher_id, v.voucher_no, v.voucher_date, v.amount, v.subject_name,
+                       v.description, v.counterparty, s.risk_score, s.risk_level,
+                       s.risk_factors, s.explanation, s.reason,
+                       s.risk_tags, s.test_status, s.ai_test_result,
+                       COALESCE(
+                           (SELECT SUM(ms.misstatement_amount)
+                            FROM sample_misstatements ms
+                            WHERE ms.sample_id = s.id), 0
+                       ) AS misstatement_amount,
+                       s.tested_at
+                FROM samples s
+                JOIN vouchers v ON s.voucher_id = v.id
+                WHERE s.record_id = ?
+                ORDER BY s.risk_score DESC NULLS LAST, v.amount DESC
+                """,
+                    [record_id],
+                )
+                has_voucher_risk = True
+        except Exception as e:
+            logger.warning(f"[sampling_record_detail] 主查询失败: {e}, 使用降级查询")
             # 如果列不存在，使用基本查询
             cursor.execute(
                 """
@@ -1389,35 +1570,44 @@ async def get_sampling_record_detail(project_id: str, record_id: str):
         samples = []
         for row in sample_rows:
             if has_voucher_risk:
-                # 从vouchers表获取完整的AI分析结果
+                # 从samples表获取采样快照数据 + vouchers表补充基本信息
                 sample_id = row[0]
                 voucher_id = row[1]
                 voucher_no = row[2]
-                voucher_date = str(row[3]) if row[3] else None
+                str(row[3]) if row[3] else None
                 amount = float(row[4]) if row[4] else None
                 subject_name = row[5]
                 description = row[6]
-                counterparty = row[7]
+                row[7]
                 risk_score = float(row[8]) if row[8] else None
                 risk_level = row[9] or "low"
                 sample_risk_factors = json.loads(row[10]) if row[10] else []
                 sample_explanation = row[11]
                 reason = row[12]
-                voucher_risk_tags = json.loads(row[13]) if row[13] else []
-                voucher_ai_analysis = json.loads(row[14]) if row[14] else {}
+                sample_risk_tags = json.loads(row[13]) if row[13] else []
+                sample_test_status = row[14] or "pending"
+                sample_ai_test_result = row[15]
+                sample_misstatement_amount = float(row[16]) if row[16] else None
+                sample_tested_at = str(row[17]) if row[17] else None
+                voucher_ai_analysis = json.loads(row[18]) if len(row) > 18 and row[18] else {}
 
-                # 构建风险标签：从voucher_risk_tags和sample_risk_factors中的规则标签
+                # 构建风险标签：从sample_risk_tags（采样快照）和sample_risk_factors中的规则标签
                 risk_tags = []
 
-                # 优先使用voucher_risk_tags
-                for tag in voucher_risk_tags:
+                # 优先使用sample_risk_tags（采样时的快照数据）
+                for tag in sample_risk_tags:
                     if isinstance(tag, dict):
+                        tag["tag_name"] = _simplify_tag_name(
+                            tag.get("tag_name", tag.get("name", ""))
+                        )
+                        tag["name"] = tag["tag_name"]
                         risk_tags.append(tag)
                     elif isinstance(tag, str):
+                        simplified = _simplify_tag_name(tag)
                         risk_tags.append(
                             {
-                                "tag_code": tag,
-                                "tag_name": tag,
+                                "tag_code": simplified,
+                                "tag_name": simplified,
                                 "tag_category": "风险标签",
                                 "severity": "medium",
                             }
@@ -1428,7 +1618,9 @@ async def get_sampling_record_detail(project_id: str, record_id: str):
                     # 跳过AI分析和AI建议（这些保留在risk_factors）
                     if factor.startswith("AI分析:") or factor.startswith("AI建议:"):
                         continue
-                    tag_name = factor.split("（")[0].strip() if "（" in factor else factor.strip()
+                    tag_name = _simplify_tag_name(
+                        factor.split("（")[0].strip() if "（" in factor else factor.strip()
+                    )
                     if not any(
                         t.get("tag_name") == tag_name or t.get("name") == tag_name
                         for t in risk_tags
@@ -1443,50 +1635,35 @@ async def get_sampling_record_detail(project_id: str, record_id: str):
                             }
                         )
 
-                # 构建风险因素：只保留AI分析和AI建议
+                # 构建风险因素：保留AI分析和AI建议
                 risk_factors = []
                 for factor in sample_risk_factors:
                     if factor.startswith("AI分析:") or factor.startswith("AI建议:"):
                         risk_factors.append(factor)
 
-                # 如果sample_risk_factors没有AI内容，从voucher_ai_analysis补充
-                if not risk_factors and voucher_ai_analysis:
-                    ai_explanation = voucher_ai_analysis.get("explanation", "")
-                    ai_attention = voucher_ai_analysis.get("audit_attention", [])
-                    if ai_explanation:
-                        risk_factors.append(f"AI分析: {ai_explanation}")
-                    for attention in ai_attention:
+                # 补充缺失的AI建议（旧数据可能未保存AI建议到samples表）
+                if voucher_ai_analysis and not any(f.startswith("AI建议:") for f in risk_factors):
+                    audit_attention = voucher_ai_analysis.get("audit_attention", [])
+                    for attention in audit_attention:
                         if attention:
                             risk_factors.append(f"AI建议: {attention}")
 
-                # 构建explanation：包含AI分析和AI建议
-                explanation_parts = []
-                if voucher_ai_analysis:
-                    ai_explanation = voucher_ai_analysis.get("explanation", "")
-                    ai_attention = voucher_ai_analysis.get("audit_attention", [])
+                # 补充缺失的AI分析（极端情况）
+                if voucher_ai_analysis and not any(f.startswith("AI分析:") for f in risk_factors):
+                    explanation = voucher_ai_analysis.get("explanation", "")
+                    if explanation:
+                        risk_factors.append(f"AI分析: {explanation}")
 
-                    # AI分析说明
-                    if ai_explanation:
-                        explanation_parts.append(f"AI分析: {ai_explanation}")
-
-                    # AI建议
-                    if ai_attention:
-                        for attention in ai_attention:
-                            if attention:
-                                explanation_parts.append(f"AI建议: {attention}")
-
-                # 设置explanation：优先使用AI分析结果，否则降级
+                # explanation使用采样快照，无快照时降级为规则计算
                 if sample_explanation:
                     explanation = sample_explanation
-                elif explanation_parts:
-                    explanation = "\n".join(explanation_parts)
                 else:
                     # 最后降级使用规则计算
                     risk_details = calculate_risk_details(risk_score, amount)
                     explanation = risk_details["explanation"]
                     # 将规则标签转换为风险标签
                     for factor in risk_details["risk_factors"]:
-                        tag_name = (
+                        tag_name = _simplify_tag_name(
                             factor.split("（")[0].strip() if "（" in factor else factor.strip()
                         )
                         if not any(t.get("tag_name") == tag_name for t in risk_tags):
@@ -1512,7 +1689,9 @@ async def get_sampling_record_detail(project_id: str, record_id: str):
                 # 将规则标签转换为风险标签
                 risk_tags = []
                 for factor in rule_risk_factors:
-                    tag_name = factor.split("（")[0].strip() if "（" in factor else factor.strip()
+                    tag_name = _simplify_tag_name(
+                        factor.split("（")[0].strip() if "（" in factor else factor.strip()
+                    )
                     risk_tags.append(
                         {
                             "tag_code": tag_name,
@@ -1539,6 +1718,10 @@ async def get_sampling_record_detail(project_id: str, record_id: str):
                     risk_factors=risk_factors,
                     explanation=explanation,
                     reason=reason,
+                    test_status=sample_test_status if has_voucher_risk else "pending",
+                    ai_test_result=sample_ai_test_result if has_voucher_risk else None,
+                    misstatement_amount=sample_misstatement_amount if has_voucher_risk else None,
+                    tested_at=sample_tested_at if has_voucher_risk else None,
                 )
             )
 
@@ -1600,7 +1783,9 @@ async def export_sampling_record(
 
         cursor.execute(
             """
-            SELECT id, rule_name, sample_size, high_risk_count, medium_risk_count, low_risk_count, created_at
+            SELECT id, rule_name, sample_size,
+                   high_risk_count, medium_risk_count,
+                   low_risk_count, created_at
             FROM sampling_records
             WHERE id = ? AND project_id = ?
             """,
@@ -1782,12 +1967,14 @@ async def export_sampling_record(
                 content=buffer.getvalue(),
                 media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 headers={
-                    "Content-Disposition": f'attachment; filename="sampling_record_{record_id}.xlsx"'
+                    "Content-Disposition": (
+                        f'attachment; filename="sampling_record_{record_id}.xlsx"'
+                    ),
                 },
             )
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"导出失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"导出失败: {str(e)}") from None
 
 
 # ==================== MUS抽样API ====================
@@ -1854,9 +2041,7 @@ async def preview_mus_sampling(project_id: str, config: MUSPreviewRequest):
     actual_sample_size = min(theoretical_sample_size, population_count)
 
     # 计算实际抽样率
-    sampling_rate = (
-        round((actual_sample_size / population_count * 100), 1) if population_count > 0 else 0
-    )
+    (round((actual_sample_size / population_count * 100), 1) if population_count > 0 else 0)
 
     return MUSPreviewResponse(
         sample_size=actual_sample_size,
@@ -1881,7 +2066,9 @@ class MUSExecuteRequest(BaseModel):
 
 
 @router.post("/projects/{project_id}/sampling/mus-execute")
-async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
+async def execute_mus_sampling(
+    project_id: str, request: MUSExecuteRequest, background_tasks: BackgroundTasks
+):
     """
     执行MUS抽样
 
@@ -1925,7 +2112,7 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
         # 获取所有凭证
         cursor.execute(
             """
-            SELECT id, voucher_no, amount, subject_name, description, counterparty
+            SELECT id, voucher_no, voucher_date, amount, subject_name, description, counterparty
             FROM vouchers
             WHERE project_id = ? AND amount > 0
             ORDER BY amount DESC
@@ -1936,9 +2123,11 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
             {
                 "id": row[0],
                 "voucher_no": row[1],
-                "amount": float(row[2]) if row[2] else 0,
-                "subject_name": row[3],
-                "description": row[4],
+                "voucher_date": str(row[2]) if row[2] else None,
+                "amount": float(row[3]) if row[3] else 0,
+                "subject_name": row[4],
+                "description": row[5],
+                "counterparty": row[6] if len(row) > 6 else None,
             }
             for row in cursor.fetchall()
         ]
@@ -1960,6 +2149,7 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
 
         # 去重后的样本列表
         unique_selected = list(seen_vouchers.values())
+        voucher_ids_for_ai = [item["id"] for item in unique_selected]
 
         # 创建规则
         rule_id = str(uuid.uuid4())
@@ -1974,9 +2164,11 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
 
         cursor.execute(
             """
-            INSERT INTO sampling_rules (id, project_id, name, rule_type, rule_config,
-                                        confidence_level, tolerable_error, expected_error,
-                                        sampling_interval, random_start, population_amount, is_active, created_at)
+            INSERT INTO sampling_rules
+                (id, project_id, name, rule_type, rule_config,
+                 confidence_level, tolerable_error, expected_error,
+                 sampling_interval, random_start, population_amount,
+                 is_active, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
@@ -1996,14 +2188,16 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
             ],
         )
 
-        # 创建抽样记录
+        # 创建抽样记录（status=processing）
         record_id = str(uuid.uuid4())
         now = datetime.now()
 
         cursor.execute(
             """
-            INSERT INTO sampling_records (id, project_id, rule_id, rule_name, rule_type,
-                                         sample_size, population_count, population_amount, status, created_at)
+            INSERT INTO sampling_records
+                (id, project_id, rule_id, rule_name, rule_type,
+                 sample_size, population_count, population_amount,
+                 status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
@@ -2015,31 +2209,22 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
                 len(unique_selected),
                 population_count,
                 population_amount,
-                "completed",
+                "processing",
                 now,
             ],
         )
 
-        # 保存样本
-        samples = []
+        # 用默认风险写入样本
         high_risk_count = 0
         medium_risk_count = 0
         low_risk_count = 0
+        samples = []
 
         for item in unique_selected:
             sample_id = str(uuid.uuid4())
-
-            # 基于金额计算风险分数
+            voucher_id = item["id"]
             amount = item.get("amount", 0)
-            risk_score = 30  # 基础分
-            if amount > 100000:
-                risk_score = 80
-            elif amount > 50000:
-                risk_score = 60
-            elif amount > 10000:
-                risk_score = 40
 
-            # 构建原因说明（包含选中次数）
             selection_count = item.get("selection_count", 1)
             reason = f"MUS抽样 - 选中{selection_count}次"
             if selection_count > 1:
@@ -2048,35 +2233,34 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
                 if len(points) > 3:
                     reason += "..."
 
-            # 计算风险详情
-            risk_details = calculate_risk_details(risk_score, amount)
-            rule_risk_factors = risk_details["risk_factors"]
+            voucher_data = {
+                "voucher_no": item.get("voucher_no"),
+                "voucher_date": item.get("voucher_date"),
+                "amount": amount,
+                "subject_name": item.get("subject_name"),
+                "description": item.get("description"),
+                "counterparty": item.get("counterparty"),
+            }
+            default_risk = _compute_default_risk(amount, voucher_data)
+            risk_score = default_risk["risk_score"]
+            risk_level = default_risk["risk_level"]
+            risk_tags = default_risk["risk_tags"]
+            risk_factors = default_risk["risk_factors"]
+            explanation = default_risk["explanation"]
 
-            # 将规则标签转换为风险标签格式
-            risk_tags = []
-            for factor in rule_risk_factors:
-                tag_name = factor.split("（")[0].strip() if "（" in factor else factor.strip()
-                risk_tags.append(
-                    {
-                        "tag_code": tag_name,
-                        "tag_name": tag_name,
-                        "tag_category": "规则识别",
-                        "severity": "medium",
-                        "details": factor,
-                    }
-                )
-
-            # 统计风险计数
-            if risk_details["risk_level"] == "high":
+            if risk_level == "high":
                 high_risk_count += 1
-            elif risk_details["risk_level"] == "medium":
+            elif risk_level == "medium":
                 medium_risk_count += 1
             else:
                 low_risk_count += 1
 
             cursor.execute(
                 """
-                INSERT INTO samples (id, project_id, record_id, rule_id, voucher_id, risk_score, risk_level, risk_factors, risk_tags, explanation, reason, sampled_at)
+                INSERT INTO samples
+                    (id, project_id, record_id, rule_id, voucher_id,
+                     risk_score, risk_level, risk_factors, risk_tags,
+                     explanation, reason, sampled_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
@@ -2084,12 +2268,12 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
                     project_id,
                     record_id,
                     rule_id,
-                    item["id"],
+                    voucher_id,
                     risk_score,
-                    risk_details["risk_level"],
-                    None,  # risk_factors为空，规则标签在risk_tags中
+                    risk_level,
+                    json.dumps(risk_factors, ensure_ascii=False) if risk_factors else None,
                     json.dumps(risk_tags, ensure_ascii=False) if risk_tags else None,
-                    risk_details["explanation"],
+                    explanation,
                     reason,
                     now,
                 ],
@@ -2098,31 +2282,43 @@ async def execute_mus_sampling(project_id: str, request: MUSExecuteRequest):
             samples.append(
                 SampleResponse(
                     id=sample_id,
-                    voucher_id=item["id"],
+                    voucher_id=voucher_id,
                     voucher_no=item["voucher_no"],
-                    amount=item["amount"],
+                    amount=amount,
                     subject_name=item.get("subject_name"),
                     description=item.get("description"),
                     risk_score=risk_score,
-                    risk_level=risk_details["risk_level"],
+                    risk_level=risk_level,
                     risk_tags=risk_tags if risk_tags else None,
-                    risk_factors=[],  # MUS抽样无AI分析，risk_factors为空
-                    explanation=risk_details["explanation"],
+                    risk_factors=risk_factors,
+                    explanation=explanation,
                     reason=reason,
                 )
             )
 
-        # 更新抽样记录的风险计数
+        # 更新默认风险计数
         cursor.execute(
-            """
-            UPDATE sampling_records
-            SET high_risk_count = ?, medium_risk_count = ?, low_risk_count = ?
-            WHERE id = ?
-            """,
+            "UPDATE sampling_records "
+            "SET high_risk_count=?, medium_risk_count=?, "
+            "low_risk_count=? WHERE id=?",
             [high_risk_count, medium_risk_count, low_risk_count, record_id],
         )
 
         get_db().commit()
+
+        # 记录审计轨迹：规则执行（MUS抽样）
+        audit_trail.record_rule_execution(
+            project_id=project_id,
+            rule_id=rule_id,
+            rule_name=request.name,
+            matched_count=len(samples),
+            total_count=population_count,
+        )
+
+        # 后台执行AI风险分析
+        background_tasks.add_task(
+            _async_ai_analysis, project_id, record_id, voucher_ids_for_ai, request.name
+        )
 
         return SamplingResultResponse(
             rule_id=rule_id,
@@ -2209,7 +2405,9 @@ class SystematicExecuteRequest(BaseModel):
 
 
 @router.post("/projects/{project_id}/sampling/systematic-execute")
-async def execute_systematic_sampling(project_id: str, request: SystematicExecuteRequest):
+async def execute_systematic_sampling(
+    project_id: str, request: SystematicExecuteRequest, background_tasks: BackgroundTasks
+):
     """
     执行系统抽样
 
@@ -2239,7 +2437,6 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
         sampler = SystematicSampler()
 
         if request.interval and request.random_start:
-            # 使用传入的参数
             interval = request.interval
             random_start = request.random_start
             sample_size = population_size // interval
@@ -2254,7 +2451,6 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
             random_start = result["random_start"]
             sample_size = result["sample_size"]
         else:
-            # 默认10%抽样率
             result = sampler.calculate_sample_size_from_rate(population_size, 0.1)
             interval = result["interval"]
             random_start = result["random_start"]
@@ -2263,7 +2459,7 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
         # 获取所有凭证
         cursor.execute(
             """
-            SELECT id, voucher_no, amount, subject_name, description, counterparty
+            SELECT id, voucher_no, voucher_date, amount, subject_name, description, counterparty
             FROM vouchers
             WHERE project_id = ?
             """,
@@ -2273,15 +2469,18 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
             {
                 "id": row[0],
                 "voucher_no": row[1],
-                "amount": float(row[2]) if row[2] else 0,
-                "subject_name": row[3],
-                "description": row[4],
+                "voucher_date": str(row[2]) if row[2] else None,
+                "amount": float(row[3]) if row[3] else 0,
+                "subject_name": row[4],
+                "description": row[5],
+                "counterparty": row[6] if len(row) > 6 else None,
             }
             for row in cursor.fetchall()
         ]
 
         # 执行系统抽样
         selected = sampler.select_samples(all_vouchers, interval, random_start)
+        voucher_ids_for_ai = [item["id"] for item in selected]
 
         # 创建规则
         rule_id = str(uuid.uuid4())
@@ -2294,8 +2493,10 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
 
         cursor.execute(
             """
-            INSERT INTO sampling_rules (id, project_id, name, rule_type, rule_config,
-                                        sampling_interval, random_start, population_amount, is_active, created_at)
+            INSERT INTO sampling_rules
+                (id, project_id, name, rule_type, rule_config,
+                 sampling_interval, random_start, population_amount,
+                 is_active, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
@@ -2312,14 +2513,16 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
             ],
         )
 
-        # 创建抽样记录
+        # 创建抽样记录（status=processing）
         record_id = str(uuid.uuid4())
         now = datetime.now()
 
         cursor.execute(
             """
-            INSERT INTO sampling_records (id, project_id, rule_id, rule_name, rule_type,
-                                         sample_size, population_count, population_amount, status, created_at)
+            INSERT INTO sampling_records
+                (id, project_id, rule_id, rule_name, rule_type,
+                 sample_size, population_count, population_amount,
+                 status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
@@ -2331,47 +2534,51 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
                 len(selected),
                 population_size,
                 population_amount,
-                "completed",
+                "processing",
                 now,
             ],
         )
 
-        # 保存样本
+        # 用默认风险写入样本
+        high_risk_count = 0
+        medium_risk_count = 0
+        low_risk_count = 0
         samples = []
+
         for item in selected:
             sample_id = str(uuid.uuid4())
-
-            # 基于金额计算风险分数
+            voucher_id = item["id"]
             amount = item.get("amount", 0)
-            risk_score = 30  # 基础分
-            if amount > 100000:
-                risk_score = 80
-            elif amount > 50000:
-                risk_score = 60
-            elif amount > 10000:
-                risk_score = 40
+            reason = f"系统抽样 - 序号:{item.get('selection_sequence', 0)}"
 
-            # 计算风险详情
-            risk_details = calculate_risk_details(risk_score, amount)
-            rule_risk_factors = risk_details["risk_factors"]
+            voucher_data = {
+                "voucher_no": item.get("voucher_no"),
+                "voucher_date": item.get("voucher_date"),
+                "amount": amount,
+                "subject_name": item.get("subject_name"),
+                "description": item.get("description"),
+                "counterparty": item.get("counterparty"),
+            }
+            default_risk = _compute_default_risk(amount, voucher_data)
+            risk_score = default_risk["risk_score"]
+            risk_level = default_risk["risk_level"]
+            risk_tags = default_risk["risk_tags"]
+            risk_factors = default_risk["risk_factors"]
+            explanation = default_risk["explanation"]
 
-            # 将规则标签转换为风险标签格式
-            risk_tags = []
-            for factor in rule_risk_factors:
-                tag_name = factor.split("（")[0].strip() if "（" in factor else factor.strip()
-                risk_tags.append(
-                    {
-                        "tag_code": tag_name,
-                        "tag_name": tag_name,
-                        "tag_category": "规则识别",
-                        "severity": "medium",
-                        "details": factor,
-                    }
-                )
+            if risk_level == "high":
+                high_risk_count += 1
+            elif risk_level == "medium":
+                medium_risk_count += 1
+            else:
+                low_risk_count += 1
 
             cursor.execute(
                 """
-                INSERT INTO samples (id, project_id, record_id, rule_id, voucher_id, risk_score, risk_level, risk_factors, risk_tags, explanation, reason, sampled_at)
+                INSERT INTO samples
+                    (id, project_id, record_id, rule_id, voucher_id,
+                     risk_score, risk_level, risk_factors, risk_tags,
+                     explanation, reason, sampled_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
@@ -2379,13 +2586,13 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
                     project_id,
                     record_id,
                     rule_id,
-                    item["id"],
+                    voucher_id,
                     risk_score,
-                    risk_details["risk_level"],
-                    None,  # risk_factors为空，规则标签在risk_tags中
+                    risk_level,
+                    json.dumps(risk_factors, ensure_ascii=False) if risk_factors else None,
                     json.dumps(risk_tags, ensure_ascii=False) if risk_tags else None,
-                    risk_details["explanation"],
-                    f"系统抽样 - 序号:{item.get('selection_sequence', 0)}",
+                    explanation,
+                    reason,
                     now,
                 ],
             )
@@ -2393,21 +2600,43 @@ async def execute_systematic_sampling(project_id: str, request: SystematicExecut
             samples.append(
                 SampleResponse(
                     id=sample_id,
-                    voucher_id=item["id"],
+                    voucher_id=voucher_id,
                     voucher_no=item["voucher_no"],
-                    amount=item["amount"],
+                    amount=amount,
                     subject_name=item.get("subject_name"),
                     description=item.get("description"),
                     risk_score=risk_score,
-                    risk_level=risk_details["risk_level"],
+                    risk_level=risk_level,
                     risk_tags=risk_tags if risk_tags else None,
-                    risk_factors=[],  # 系统抽样无AI分析，risk_factors为空
-                    explanation=risk_details["explanation"],
-                    reason=f"系统抽样 - 序号:{item.get('selection_sequence', 0)}",
+                    risk_factors=risk_factors,
+                    explanation=explanation,
+                    reason=reason,
                 )
             )
 
+        # 更新默认风险计数
+        cursor.execute(
+            "UPDATE sampling_records "
+            "SET high_risk_count=?, medium_risk_count=?, "
+            "low_risk_count=? WHERE id=?",
+            [high_risk_count, medium_risk_count, low_risk_count, record_id],
+        )
+
         get_db().commit()
+
+        # 记录审计轨迹：规则执行（系统抽样）
+        audit_trail.record_rule_execution(
+            project_id=project_id,
+            rule_id=rule_id,
+            rule_name=request.name,
+            matched_count=len(samples),
+            total_count=population_size,
+        )
+
+        # 后台执行AI风险分析
+        background_tasks.add_task(
+            _async_ai_analysis, project_id, record_id, voucher_ids_for_ai, request.name
+        )
 
         return SamplingResultResponse(
             rule_id=rule_id,
@@ -2430,36 +2659,135 @@ class SampleTestRequest(BaseModel):
 class SampleTestResponse(BaseModel):
     """样本测试响应"""
 
-    total_tested: int
-    need_review_count: int
-    error_count: int
-    results: list[dict[str, Any]]
+    status: str
+    sample_count: int
+    message: str
+
+
+class SampleTestStatusResponse(BaseModel):
+    """样本测试状态响应（轮询用）"""
+
+    total: int
+    pending: int
+    testing: int
+    completed: int
+    suspected_error: int
+    needs_review: int
+    exception: int
+    finished: bool
+
+
+async def _async_run_sample_tests(project_id: str, sample_ids: list[str]):
+    """后台执行AI样本测试"""
+    import traceback
+
+    from app.services.sample_test_service import SampleTestService
+
+    logger.info("[样本测试-后台] ========== 开始 ==========")
+    logger.info(f"[样本测试-后台] 项目: {project_id}, 样本数: {len(sample_ids)}")
+
+    try:
+        service = SampleTestService()
+        result = await service.execute_ai_test(project_id, sample_ids)
+        logger.info(
+            f"[样本测试-后台] 完成: 已测试={result['total_tested']}, "
+            f"需复核={result['need_review_count']}, 错误={result.get('error_count', 0)}"
+        )
+    except Exception as e:
+        logger.error(f"[样本测试-后台] 失败: {e}")
+        logger.error(f"[样本测试-后台] 堆栈:\n{traceback.format_exc()}")
+        # 失败时将仍在testing状态的样本标记为exception
+        with get_db_cursor() as cursor:
+            placeholders = ",".join(["?" for _ in sample_ids])
+            cursor.execute(
+                f"UPDATE samples SET test_status='exception' "
+                f"WHERE id IN ({placeholders}) AND test_status='testing'",
+                sample_ids,
+            )
+            get_db().commit()
 
 
 @router.post("/projects/{project_id}/samples/test", response_model=SampleTestResponse)
-async def execute_sample_test(project_id: str, request: SampleTestRequest):
+async def execute_sample_test(
+    project_id: str, request: SampleTestRequest, background_tasks: BackgroundTasks
+):
     """
-    执行AI样本测试
+    执行AI样本测试（异步）
 
-    对选定的样本进行批量AI风险分析和证据链校验
+    立即返回，AI分析在后台执行，前端轮询状态
     """
     from app.services.sample_test_service import SampleTestService
 
     with get_db_cursor() as cursor:
-        # 验证项目存在
         cursor.execute("SELECT id FROM projects WHERE id = ?", [project_id])
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="项目不存在")
 
+        # 验证样本存在
+        placeholders = ",".join(["?" for _ in request.sample_ids])
+        cursor.execute(
+            f"SELECT COUNT(*) FROM samples WHERE id IN ({placeholders}) AND project_id=?",
+            request.sample_ids + [project_id],
+        )
+        count = cursor.fetchone()[0]
+        if count == 0:
+            raise HTTPException(status_code=400, detail="未找到有效样本")
+
+    # 立即将所有样本设为"测试中"
     service = SampleTestService()
-    result = await service.execute_ai_test(project_id, request.sample_ids)
+    service.prepare_for_testing(request.sample_ids)
+
+    # 后台异步执行AI测试
+    background_tasks.add_task(_async_run_sample_tests, project_id, request.sample_ids)
+
+    logger.info(f"[样本测试] 已提交后台任务: {len(request.sample_ids)} 个样本")
 
     return SampleTestResponse(
-        total_tested=result["total_tested"],
-        need_review_count=result["need_review_count"],
-        error_count=result.get("error_count", 0),
-        results=result["results"],
+        status="started",
+        sample_count=len(request.sample_ids),
+        message=f"AI测试已提交，{len(request.sample_ids)}个样本将在后台进行分析",
     )
+
+
+@router.get("/projects/{project_id}/sample-test-status", response_model=SampleTestStatusResponse)
+async def get_sample_test_status(project_id: str, record_id: str = None):
+    """查询样本测试状态（前端轮询）"""
+    with get_db_cursor() as cursor:
+        conditions = ["project_id = ?"]
+        params = [project_id]
+        if record_id:
+            conditions.append("record_id = ?")
+            params.append(record_id)
+
+        cursor.execute(
+            f"""
+            SELECT test_status, COUNT(*)
+            FROM samples
+            WHERE {" AND ".join(conditions)}
+            GROUP BY test_status
+            """,
+            params,
+        )
+        status_counts = {row[0] or "pending": row[1] for row in cursor.fetchall()}
+
+        total = sum(status_counts.values())
+        pending = status_counts.get("pending", 0)
+        testing = status_counts.get("testing", 0)
+        completed = status_counts.get("completed", 0)
+        suspected_error = status_counts.get("suspected_error", 0)
+        needs_review = status_counts.get("needs_review", 0)
+        exception = status_counts.get("exception", 0)
+
+        return SampleTestStatusResponse(
+            total=total,
+            pending=pending,
+            testing=testing,
+            completed=completed,
+            suspected_error=suspected_error,
+            needs_review=needs_review,
+            exception=exception,
+            finished=(testing == 0 and total > 0),
+        )
 
 
 class MisstatementCreate(BaseModel):
@@ -2608,7 +2936,7 @@ async def upload_misstatement_evidence(
             raise HTTPException(status_code=404, detail="错报记录不存在")
 
     # 创建证据存储目录
-    evidence_dir = os.path.join(settings.UPLOAD_DIR, "misstatements", project_id)
+    evidence_dir = os.path.join(settings.ATTACHMENT_PATH, "misstatements", project_id)
     os.makedirs(evidence_dir, exist_ok=True)
 
     # 生成文件名
@@ -2621,7 +2949,7 @@ async def upload_misstatement_evidence(
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"文件保存失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"文件保存失败: {str(e)}") from None
 
     # 更新错报记录的证据路径
     relative_path = f"misstatements/{project_id}/{file_name}"
@@ -2642,6 +2970,33 @@ async def upload_misstatement_evidence(
         "file_name": file.filename,
         "message": "证据上传成功",
     }
+
+
+@router.delete("/projects/{project_id}/misstatements/{misstatement_id}")
+async def delete_misstatement(project_id: str, misstatement_id: str):
+    """
+    删除错报记录
+
+    删除指定的错报记录及其关联的证据文件
+    """
+    from app.services.sample_test_service import SampleTestService
+
+    with get_db_cursor() as cursor:
+        cursor.execute("SELECT id FROM projects WHERE id = ?", [project_id])
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="项目不存在")
+
+        cursor.execute(
+            "SELECT id FROM sample_misstatements WHERE id = ? AND project_id = ?",
+            [misstatement_id, project_id],
+        )
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="错报记录不存在")
+
+    service = SampleTestService()
+    if service.delete_misstatement(misstatement_id):
+        return {"message": "错报记录已删除"}
+    raise HTTPException(status_code=404, detail="删除失败")
 
 
 class ManualOverrideRequest(BaseModel):
@@ -2726,6 +3081,7 @@ class SampleDetailResponse(BaseModel):
     misstatement_amount: float | None
     tested_at: datetime | None
     ai_test_result_detail: dict | None = None
+    misstatements: list[dict] | None = None
 
 
 class AITestResultDetail(BaseModel):
@@ -2738,6 +3094,7 @@ class AITestResultDetail(BaseModel):
     risk_factors: list[str] | None
     anomaly_descriptions: list[str] | None
     evidence_analysis: dict | None
+    risk_analysis: str | None = None
 
 
 @router.get("/projects/{project_id}/samples/{sample_id}", response_model=SampleDetailResponse)
@@ -2757,7 +3114,14 @@ async def get_sample_detail(project_id: str, sample_id: str):
             """
             SELECT s.id, s.voucher_id, v.voucher_no, v.amount, v.subject_name,
                    v.description, s.risk_score, s.reason, s.test_status,
-                   s.ai_test_result, s.misstatement_amount, s.tested_at
+                   s.ai_test_result,
+                   COALESCE(
+                       (SELECT SUM(ms.misstatement_amount)
+                        FROM sample_misstatements ms
+                        WHERE ms.sample_id = s.id), 0
+                   ) AS misstatement_amount,
+                   s.tested_at,
+                   s.risk_level, s.risk_factors, s.explanation
             FROM samples s
             JOIN vouchers v ON s.voucher_id = v.id
             WHERE s.id = ? AND s.project_id = ?
@@ -2773,7 +3137,7 @@ async def get_sample_detail(project_id: str, sample_id: str):
         cursor.execute(
             """
             SELECT ai_conclusion, confidence, risk_level, risk_factors,
-                   anomaly_descriptions, evidence_analysis, risk_score
+                   anomaly_descriptions, evidence_analysis, risk_score, risk_analysis
             FROM sample_ai_test_results
             WHERE sample_id = ?
             ORDER BY created_at DESC
@@ -2782,16 +3146,70 @@ async def get_sample_detail(project_id: str, sample_id: str):
             [sample_id],
         )
         ai_row = cursor.fetchone()
+        # 从抽样阶段获取的风险数据（samples表）
+        sample_risk_level = row[12]
+        sample_risk_factors = [
+            _simplify_tag_name(f) for f in (json.loads(row[13]) if row[13] else [])
+        ]
+        sample_explanation = row[14] or ""
+
         if ai_row:
             ai_test_result_detail = {
                 "ai_conclusion": ai_row[0],
                 "confidence": float(ai_row[1]) if ai_row[1] else 0.5,
                 "risk_level": ai_row[2],
-                "risk_factors": json.loads(ai_row[3]) if ai_row[3] else [],
+                "risk_factors": [
+                    _simplify_tag_name(f) for f in (json.loads(ai_row[3]) if ai_row[3] else [])
+                ],
                 "anomaly_descriptions": json.loads(ai_row[4]) if ai_row[4] else [],
                 "evidence_analysis": json.loads(ai_row[5]) if ai_row[5] else {},
-                "risk_score": int(ai_row[6]) if ai_row[6] else 0,
+                "risk_score": float(ai_row[6])
+                if ai_row[6]
+                else _compute_risk_score_from_analysis(ai_row[2], ai_row[1]),
+                "risk_analysis": ai_row[7] or "",
             }
+        elif sample_risk_level or sample_risk_factors or sample_explanation:
+            # 未执行AI测试时，使用抽样阶段的风险分析数据
+            ai_test_result_detail = {
+                "ai_conclusion": None,
+                "confidence": 0.5,
+                "risk_level": sample_risk_level,
+                "risk_factors": sample_risk_factors,
+                "anomaly_descriptions": [],
+                "evidence_analysis": {},
+                "risk_score": float(row[6]) if row[6] else None,
+                "risk_analysis": sample_explanation,
+            }
+
+        # 获取错报记录
+        misstatements = []
+        cursor.execute(
+            """
+            SELECT id, misstatement_type, misstatement_amount, original_amount,
+                   correct_amount, description, identified_by, is_confirmed, created_at,
+                   evidence_path
+            FROM sample_misstatements
+            WHERE sample_id = ?
+            ORDER BY created_at DESC
+            """,
+            [sample_id],
+        )
+        for m_row in cursor.fetchall():
+            misstatements.append(
+                {
+                    "id": m_row[0],
+                    "misstatement_type": m_row[1],
+                    "misstatement_amount": float(m_row[2]) if m_row[2] else None,
+                    "original_amount": float(m_row[3]) if m_row[3] else None,
+                    "correct_amount": float(m_row[4]) if m_row[4] else None,
+                    "description": m_row[5],
+                    "identified_by": m_row[6],
+                    "is_confirmed": bool(m_row[7]),
+                    "created_at": m_row[8],
+                    "evidence_path": m_row[9],
+                    "evidence_url": f"/api/files/{m_row[9]}" if m_row[9] else None,
+                }
+            )
 
         return SampleDetailResponse(
             id=row[0],
@@ -2807,6 +3225,7 @@ async def get_sample_detail(project_id: str, sample_id: str):
             misstatement_amount=float(row[10]) if row[10] else None,
             tested_at=row[11],
             ai_test_result_detail=ai_test_result_detail,
+            misstatements=misstatements if misstatements else None,
         )
 
 
@@ -3015,9 +3434,6 @@ async def get_inference_summaries(project_id: str):
 
 # ==================== 抽样策略API ====================
 
-from app.services.risk_profile_service import risk_profile_generator
-from app.services.sampling_strategy_service import sampling_strategy_recommender
-
 
 class SampleSizeRequest(BaseModel):
     """样本量计算请求"""
@@ -3163,12 +3579,18 @@ async def recommend_sampling_strategy(
     confidence_level: float = Query(0.95, description="置信水平"),
     tolerable_error: float | None = Query(None, description="可容忍误差率"),
     expected_error: float | None = Query(None, description="预期偏差率"),
+    analysis_id: str | None = Query(
+        None, description="Step2 AI风险分析ID（population_risk_analyses.id）"
+    ),
+    population_scope: str | None = Query(None, description="总体范围筛选条件（JSON）"),
 ):
     """
     推荐抽样策略
 
-    根据科目风险画像自动推荐抽样方法、样本量和策略
-    如果不传科目代码，则对整个项目生成综合策略推荐
+    优先级：
+    1. 有 analysis_id → 基于 Step2 AI 分析结果
+    2. 凭证表有 risk_level 缓存 → 基于凭证级风险分布
+    3. 科目级 risk_profiles → 原有逻辑
     """
     with get_db_cursor() as cursor:
         # 验证项目存在
@@ -3176,8 +3598,27 @@ async def recommend_sampling_strategy(
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="项目不存在")
 
+    # 解析 population_scope
+    scope_dict = None
+    if population_scope:
+        try:
+            scope_dict = json.loads(population_scope)
+        except (json.JSONDecodeError, TypeError):
+            scope_dict = None
+
+    # 优先级1：基于 Step2 AI 分析结果
+    if analysis_id:
+        return await _recommend_from_analysis(
+            project_id, analysis_id, scope_dict, confidence_level, tolerable_error, expected_error
+        )
+
     # 项目级别的策略推荐
     if not subject_code:
+        # 优先级2：检查凭证表是否有风险缓存
+        if _has_voucher_risk_cache(project_id, scope_dict):
+            return await _recommend_from_voucher_risks(
+                project_id, scope_dict, confidence_level, tolerable_error, expected_error
+            )
         return await _recommend_project_strategy(
             project_id, confidence_level, tolerable_error, expected_error
         )
@@ -3217,16 +3658,387 @@ async def recommend_sampling_strategy(
         key_focus_areas=recommendation.key_focus_areas,
         stratification=[
             {
-                "name": l.name,
-                "min_amount": l.min_amount,
-                "max_amount": l.max_amount,
-                "count": l.count,
-                "sample_size": l.sample_size,
-                "method": l.method.value,
+                "name": layer.name,
+                "min_amount": layer.min_amount,
+                "max_amount": layer.max_amount,
+                "count": layer.count,
+                "sample_size": layer.sample_size,
+                "method": layer.method.value,
             }
-            for l in recommendation.stratification
+            for layer in recommendation.stratification
         ],
     )
+
+
+def _build_scope_where(scope_dict: dict | None) -> tuple[list[str], list]:
+    """根据 population_scope 构建 WHERE 子句和参数"""
+    clauses = []
+    params = []
+    if not scope_dict:
+        return clauses, params
+
+    scope = scope_dict.get("scope", "all")
+    if scope == "subject" and scope_dict.get("subjects"):
+        placeholders = ",".join(["?" for _ in scope_dict["subjects"]])
+        clauses.append(f"subject_code IN ({placeholders})")
+        params.extend(scope_dict["subjects"])
+    if scope in ("date", "all") and scope_dict.get("start_date"):
+        clauses.append("voucher_date >= ?")
+        params.append(scope_dict["start_date"])
+    if scope in ("date", "all") and scope_dict.get("end_date"):
+        clauses.append("voucher_date <= ?")
+        params.append(scope_dict["end_date"])
+    if scope == "amount":
+        if scope_dict.get("min_amount") is not None:
+            clauses.append("amount >= ?")
+            params.append(scope_dict["min_amount"])
+        if scope_dict.get("max_amount") is not None:
+            clauses.append("amount <= ?")
+            params.append(scope_dict["max_amount"])
+    return clauses, params
+
+
+def _has_voucher_risk_cache(project_id: str, scope_dict: dict | None = None) -> bool:
+    """检查凭证表中是否有风险分析缓存数据"""
+    scope_clauses, scope_params = _build_scope_where(scope_dict)
+    where = "project_id = ? AND risk_level IS NOT NULL"
+    if scope_clauses:
+        where += " AND " + " AND ".join(scope_clauses)
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            f"SELECT COUNT(*) FROM vouchers WHERE {where} LIMIT 1", [project_id] + scope_params
+        )
+        return (cursor.fetchone()[0] or 0) > 0
+
+
+async def _recommend_from_analysis(
+    project_id: str,
+    analysis_id: str,
+    scope_dict: dict | None,
+    confidence_level: float,
+    tolerable_error: float | None,
+    expected_error: float | None,
+):
+    """基于 Step2 AI 分析结果的策略推荐（优先级最高）
+
+    直接使用 Step2 分析结果中的 overall_risk_level/score 和风险分布，
+    按风险等级构建分层（而非金额），确保总体样本量 = 各分层样本量之和。
+    """
+
+    # 1. 读取 Step2 分析结果
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            "SELECT result_json, status FROM population_risk_analyses WHERE id=? AND project_id=?",
+            [analysis_id, project_id],
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="分析记录不存在")
+        if row[1] != "completed":
+            raise HTTPException(status_code=400, detail="分析尚未完成，请稍后再试")
+        analysis_result = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+
+    # 2. 直接使用 Step2 分析结果中的风险数据
+    risk_level = analysis_result.get("overall_risk_level", "medium")
+    risk_score = analysis_result.get("overall_risk_score", 50.0)
+
+    # 从凭证明细按风险等级统计
+    voucher_details = analysis_result.get("voucher_risk_details", [])
+    population_size = len(voucher_details)
+    total_amount = sum(v.get("amount", 0) for v in voucher_details)
+
+    high_vouchers = [v for v in voucher_details if v.get("risk_level") == "high"]
+    medium_vouchers = [v for v in voucher_details if v.get("risk_level") == "medium"]
+    low_vouchers = [v for v in voucher_details if v.get("risk_level") == "low"]
+
+    high_count = len(high_vouchers)
+    medium_count = len(medium_vouchers)
+    low_count = len(low_vouchers)
+    high_ratio = high_count / population_size * 100 if population_size > 0 else 0
+    medium_ratio = medium_count / population_size * 100 if population_size > 0 else 0
+
+    if population_size == 0:
+        raise HTTPException(status_code=400, detail="分析结果中没有凭证数据")
+
+    # 3. 按风险等级确定各层抽样率
+    if risk_level == "high":
+        high_rate = 1.0
+        medium_rate = 0.5
+        low_rate = 0.1
+        method = "stratified"
+        method_label = "分层抽样"
+    elif risk_level == "low":
+        high_rate = 1.0
+        medium_rate = 0.3
+        low_rate = 0.05
+        method = "random"
+        method_label = "随机抽样"
+    else:
+        high_rate = 1.0
+        medium_rate = 0.3
+        low_rate = 0.1
+        method = "stratified"
+        method_label = "分层抽样"
+
+    # 4. 按风险等级构建分层，各层样本量之和即为总体样本量
+    stratification = []
+
+    if high_count > 0:
+        high_amounts = [v.get("amount", 0) for v in high_vouchers]
+        stratification.append(
+            {
+                "name": "高风险层",
+                "risk_level": "high",
+                "min_amount": min(high_amounts),
+                "max_amount": max(high_amounts),
+                "count": high_count,
+                "sampling_rate": high_rate,
+                "sample_size": high_count,
+                "method": "judgment",
+            }
+        )
+
+    if medium_count > 0:
+        med_sample = max(1, round(medium_count * medium_rate))
+        med_amounts = [v.get("amount", 0) for v in medium_vouchers]
+        stratification.append(
+            {
+                "name": "中风险层",
+                "risk_level": "medium",
+                "min_amount": min(med_amounts),
+                "max_amount": max(med_amounts),
+                "count": medium_count,
+                "sampling_rate": medium_rate,
+                "sample_size": med_sample,
+                "method": "random",
+            }
+        )
+
+    if low_count > 0:
+        low_sample = max(1, round(low_count * low_rate))
+        low_amounts = [v.get("amount", 0) for v in low_vouchers]
+        stratification.append(
+            {
+                "name": "低风险层",
+                "risk_level": "low",
+                "min_amount": min(low_amounts),
+                "max_amount": max(low_amounts),
+                "count": low_count,
+                "sampling_rate": low_rate,
+                "sample_size": low_sample,
+                "method": "random",
+            }
+        )
+
+    # 总体样本量 = 各分层样本量之和
+    sample_size = sum(s["sample_size"] for s in stratification)
+    sampling_rate = sample_size / population_size if population_size > 0 else 0
+
+    # 5. 默认参数
+    if tolerable_error is None:
+        tolerable_error = 0.05
+    if expected_error is None:
+        expected_error = 0.03
+
+    # 6. 重点关注领域：直接使用 AI 识别的风险因素
+    key_focus_areas = list(analysis_result.get("risk_factors", []))[:8]
+    if not key_focus_areas:
+        if risk_level == "high":
+            key_focus_areas = ["大额交易核实", "异常凭证审查", "关联方交易识别", "截止测试"]
+        elif risk_level == "medium":
+            key_focus_areas = ["大额交易核实", "抽样检查", "异常凭证审查"]
+
+    risk_label = "高" if risk_level == "high" else "中" if risk_level == "medium" else "低"
+
+    # 7. 生成策略依据
+    rationale = (
+        f"基于AI风险分析结果（{analysis_id[:8]}...），"
+        f"共分析 {population_size} 笔凭证，"
+        f"总金额 ¥{total_amount:,.2f}。"
+    )
+    rationale += (
+        f"AI判定风险分布：高风险 {high_count} 笔（{high_ratio:.1f}%），"
+        f"中风险 {medium_count} 笔（{medium_ratio:.1f}%），"
+        f"低风险 {low_count} 笔。"
+    )
+    rationale += f"综合风险等级【{risk_label}风险】，AI评分 {risk_score:.1f}。"
+    layer_desc = "、".join(f"{s['name']}{s['sample_size']}笔" for s in stratification)
+    rationale += (
+        f"建议采用{method_label}方法，按风险分层抽取共 {sample_size} 笔样本"
+        f"（{layer_desc}），抽样比例 {sampling_rate * 100:.1f}%。"
+    )
+
+    return {
+        "project_id": project_id,
+        "subject_code": "ALL",
+        "subject_name": "项目整体",
+        "risk_level": risk_level,
+        "risk_score": round(risk_score, 1),
+        "method": method,
+        "sample_size": sample_size,
+        "confidence_level": confidence_level,
+        "tolerable_error": tolerable_error,
+        "expected_error": expected_error,
+        "rationale": rationale,
+        "total_population": population_size,
+        "sampling_rate": sampling_rate,
+        "key_focus_areas": key_focus_areas,
+        "stratification": stratification,
+        "based_on_analysis_id": analysis_id,
+    }
+
+
+async def _recommend_from_voucher_risks(
+    project_id: str,
+    scope_dict: dict | None,
+    confidence_level: float,
+    tolerable_error: float | None,
+    expected_error: float | None,
+):
+    """基于凭证级风险缓存数据的策略推荐（降级路径）"""
+
+    scope_clauses, scope_params = _build_scope_where(scope_dict)
+    where = "project_id = ? AND risk_level IS NOT NULL"
+    if scope_clauses:
+        where += " AND " + " AND ".join(scope_clauses)
+
+    with get_db_cursor() as cursor:
+        # 风险分布
+        cursor.execute(
+            f"SELECT risk_level, COUNT(*), "
+            f"COALESCE(AVG(risk_score), 0) "
+            f"FROM vouchers WHERE {where} GROUP BY risk_level",
+            [project_id] + scope_params,
+        )
+        risk_dist = {r[0]: {"count": r[1], "avg_score": float(r[2])} for r in cursor.fetchall()}
+
+        # 总体统计
+        where_pop = "project_id = ?"
+        pop_params = [project_id] + scope_params
+        if scope_clauses:
+            where_pop += " AND " + " AND ".join(scope_clauses)
+        cursor.execute(
+            f"SELECT COUNT(*), COALESCE(SUM(amount), 0), "
+            f"COALESCE(AVG(amount), 0), "
+            f"COALESCE(MIN(amount), 0), "
+            f"COALESCE(MAX(amount), 0) "
+            f"FROM vouchers WHERE {where_pop}",
+            pop_params,
+        )
+        pop_row = cursor.fetchone()
+        population_size = pop_row[0] or 0
+        total_amount = float(pop_row[1]) if pop_row[1] else 0
+        float(pop_row[2]) if pop_row[2] else 0
+        min_amount = float(pop_row[3]) if pop_row[3] else 0
+        max_amount = float(pop_row[4]) if pop_row[4] else 0
+
+        # 风险标签（重点关注领域）
+        tag_where = "project_id = ?"
+        tag_params = [project_id]
+        if scope_clauses:
+            tag_where += (
+                " AND voucher_id IN (SELECT id FROM vouchers WHERE "
+                + " AND ".join(["project_id = ?"] + scope_clauses)
+                + ")"
+            )
+            tag_params = [project_id] + scope_params
+        cursor.execute(
+            f"SELECT DISTINCT tag_name FROM voucher_risk_tags WHERE {tag_where} LIMIT 10",
+            tag_params,
+        )
+        key_focus_areas = [r[0] for r in cursor.fetchall() if r[0]]
+
+    if population_size == 0:
+        raise HTTPException(status_code=400, detail="选定范围内没有凭证数据")
+
+    high_count = risk_dist.get("high", {}).get("count", 0)
+    medium_count = risk_dist.get("medium", {}).get("count", 0)
+    low_count = risk_dist.get("low", {}).get("count", 0)
+    total_risk = high_count + medium_count + low_count
+
+    high_ratio = high_count / total_risk if total_risk > 0 else 0
+    medium_ratio = medium_count / total_risk if total_risk > 0 else 0
+
+    high_avg = risk_dist.get("high", {}).get("avg_score", 80)
+    medium_avg = risk_dist.get("medium", {}).get("avg_score", 55)
+    low_avg = risk_dist.get("low", {}).get("avg_score", 30)
+    if total_risk > 0:
+        risk_score = (
+            high_count * high_avg + medium_count * medium_avg + low_count * low_avg
+        ) / total_risk
+    else:
+        risk_score = 50.0
+
+    if high_ratio > 0.3:
+        risk_level = "high"
+    elif high_ratio > 0.1 or medium_ratio > 0.4:
+        risk_level = "medium"
+    else:
+        risk_level = "low"
+
+    if tolerable_error is None:
+        tolerable_error = 0.05
+    if expected_error is None:
+        expected_error = 0.03
+
+    z = {0.90: 1.645, 0.95: 1.96, 0.99: 2.576}.get(confidence_level, 1.96)
+    n = (z**2 * expected_error * (1 - expected_error)) / (tolerable_error**2)
+    n_adjusted = n * population_size / (population_size + n - 1)
+    sample_size = max(1, min(int(round(n_adjusted)), population_size))
+
+    if risk_level == "high":
+        min_sample = high_count + max(1, int(medium_count * 0.3))
+        sample_size = max(sample_size, min_sample)
+
+    stratification = _create_project_stratification(
+        project_id, population_size, sample_size, min_amount, max_amount
+    )
+
+    if not key_focus_areas:
+        if risk_level == "high":
+            key_focus_areas = ["大额交易核实", "异常凭证审查", "关联方交易识别", "截止测试"]
+        elif risk_level == "medium":
+            key_focus_areas = ["大额交易核实", "抽样检查", "异常凭证审查"]
+
+    sampling_rate = sample_size / population_size if population_size > 0 else 0
+    risk_label = "高" if risk_level == "high" else "中" if risk_level == "medium" else "低"
+
+    rationale = (
+        f"基于凭证风险缓存数据（非本次AI实时分析），"
+        f"共 {population_size} 笔凭证，"
+        f"总金额 ¥{total_amount:,.2f}。"
+    )
+    rationale += (
+        f"风险分布：高风险 {high_count} 笔"
+        f"（{high_ratio * 100:.1f}%），"
+        f"中风险 {medium_count} 笔，"
+        f"低风险 {low_count} 笔。"
+    )
+    rationale += f"综合风险等级【{risk_label}风险】，评分 {risk_score:.1f}。"
+    rationale += (
+        f"分层依据为金额分位数，建议在 "
+        f"{confidence_level * 100:.0f}% 置信水平下抽取 "
+        f"{sample_size} 笔样本（{sampling_rate * 100:.1f}%）。"
+    )
+
+    return {
+        "project_id": project_id,
+        "subject_code": "ALL",
+        "subject_name": "项目整体",
+        "risk_level": risk_level,
+        "risk_score": round(risk_score, 1),
+        "method": "stratified" if risk_level != "low" else "random",
+        "sample_size": sample_size,
+        "confidence_level": confidence_level,
+        "tolerable_error": tolerable_error,
+        "expected_error": expected_error,
+        "rationale": rationale,
+        "total_population": population_size,
+        "sampling_rate": sampling_rate,
+        "key_focus_areas": key_focus_areas,
+        "stratification": stratification,
+        "based_on_risk_cache": True,
+    }
 
 
 async def _recommend_project_strategy(
@@ -3259,7 +4071,7 @@ async def _recommend_project_strategy(
         row = cursor.fetchone()
         population_size = row[0] or 0
         total_amount = float(row[1]) if row[1] else 0
-        avg_amount = float(row[2]) if row[2] else 0
+        float(row[2]) if row[2] else 0
         min_amount = float(row[3]) if row[3] else 0
         max_amount = float(row[4]) if row[4] else 0
 
@@ -3367,10 +4179,16 @@ async def _recommend_project_strategy(
     sampling_rate = sample_size / population_size if population_size > 0 else 0
 
     # 生成策略依据
+    risk_label_cn = "高" if risk_level == "high" else "中" if risk_level == "medium" else "低"
     rationale = f"该项目共有 {population_size} 笔凭证，总金额 {total_amount:,.2f} 元。"
-    rationale += f"根据风险画像分析，整体风险等级为【{'高' if risk_level == 'high' else '中' if risk_level == 'medium' else '低'}风险】，"
+    rationale += f"根据风险画像分析，整体风险等级为【{risk_label_cn}风险】，"
     rationale += f"综合风险分数 {risk_score:.1f} 分。"
-    rationale += f"建议采用{method_label}方法，在 {confidence_level * 100:.0f}% 置信水平下，抽取 {sample_size} 笔样本，抽样比例 {sampling_rate * 100:.1f}%。"
+    rationale += (
+        f"建议采用{method_label}方法，"
+        f"在 {confidence_level * 100:.0f}% 置信水平下，"
+        f"抽取 {sample_size} 笔样本，"
+        f"抽样比例 {sampling_rate * 100:.1f}%。"
+    )
 
     # 确定重点关注领域
     key_focus_areas = []

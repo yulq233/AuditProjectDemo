@@ -6,6 +6,7 @@ LLM适配器框架
 """
 
 import asyncio
+import contextlib
 import json
 import time
 from abc import ABC, abstractmethod
@@ -25,7 +26,7 @@ class LLMConfig:
     """LLM配置"""
 
     provider: str = "qwen"
-    model: str = "qwen3.5-plus"
+    model: str = "qwen3.5-27b"
     api_key: str | None = None
     base_url: str | None = None
     temperature: float = 0.7
@@ -94,16 +95,26 @@ class LLMAdapter(ABC):
     ) -> LLMResponse:
         """带图片的聊天补全（默认调用chat，子类可重写）"""
         return await self.chat(messages, temperature, max_tokens)
-        pass
 
     @abstractmethod
     async def is_available(self) -> bool:
         """检查服务是否可用"""
         pass
 
-    def _build_messages(self, messages: list[ChatMessage]) -> list[dict[str, str]]:
-        """构建消息列表"""
-        return [{"role": m.role, "content": m.content} for m in messages]
+    def _build_messages(self, messages: list[ChatMessage]) -> list[dict]:
+        """构建消息列表（支持图片）"""
+        result = []
+        for m in messages:
+            if m.images:
+                content_parts = [{"type": "text", "text": m.content}]
+                for img in m.images:
+                    content_parts.append(
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img}"}}
+                    )
+                result.append({"role": m.role, "content": content_parts})
+            else:
+                result.append({"role": m.role, "content": m.content})
+        return result
 
     async def close(self):
         """关闭客户端"""
@@ -228,12 +239,27 @@ class QwenAdapter(LLMAdapter):
             # 标准OpenAI兼容模式
             return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
-    def _build_anthropic_messages(self, messages: list[ChatMessage]) -> list[dict[str, str]]:
-        """构建Anthropic格式消息（不包含system角色）"""
+    def _build_anthropic_messages(self, messages: list[ChatMessage]) -> list[dict]:
+        """构建Anthropic格式消息（支持图片，不包含system角色）"""
         result = []
         for m in messages:
             if m.role != "system":
-                result.append({"role": m.role, "content": m.content})
+                if m.images:
+                    content_parts = [{"type": "text", "text": m.content}]
+                    for img in m.images:
+                        content_parts.append(
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/jpeg",
+                                    "data": img,
+                                },
+                            }
+                        )
+                    result.append({"role": m.role, "content": content_parts})
+                else:
+                    result.append({"role": m.role, "content": m.content})
         return result
 
     async def chat(
@@ -263,8 +289,7 @@ class QwenAdapter(LLMAdapter):
         for m in messages:
             if m.role == "system":
                 system_content = m.content
-            else:
-                chat_messages.append({"role": m.role, "content": m.content})
+        chat_messages = self._build_anthropic_messages(messages)
 
         payload = {
             "model": self.config.model,
@@ -353,10 +378,7 @@ class QwenAdapter(LLMAdapter):
         """Anthropic兼容模式流式聊天"""
         url = f"{self.base_url}/v1/messages"
 
-        chat_messages = []
-        for m in messages:
-            if m.role != "system":
-                chat_messages.append({"role": m.role, "content": m.content})
+        chat_messages = self._build_anthropic_messages(messages)
 
         payload = {
             "model": self.config.model,
@@ -557,8 +579,7 @@ class QwenAdapter(LLMAdapter):
         )
 
     async def embed(self, text: str) -> list[float]:
-        """文本向量化"""
-        # Anthropic模式不支持embedding，返回空列表
+        """文本向量化（Anthropic兼容模式下不支持embedding）"""
         if self._is_anthropic_mode:
             return []
 
@@ -1121,14 +1142,19 @@ class MultiPurposeLLMServiceManager:
         配置变更后调用，清除旧实例并重新创建
         """
         if purpose in cls._instances:
-            await cls._instances[purpose].close()
-            del cls._instances[purpose]
+            try:
+                await cls._instances[purpose].close()
+            except Exception:
+                pass
+            finally:
+                del cls._instances[purpose]
 
     @classmethod
     async def refresh_all(cls):
         """刷新所有服务实例"""
         for purpose in list(cls._instances.keys()):
-            await cls._instances[purpose].close()
+            with contextlib.suppress(Exception):
+                await cls._instances[purpose].close()
         cls._instances.clear()
 
     @classmethod

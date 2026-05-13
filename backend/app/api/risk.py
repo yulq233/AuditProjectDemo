@@ -2,27 +2,33 @@
 风险画像API
 提供项目风险概览、多维分析、交易风险清单、配置管理等接口
 """
+
+import csv
+import io
 import logging
 from datetime import date, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-logger = logging.getLogger(__name__)
-
-from app.core.database import get_db_cursor
+from app.core.database import get_db, get_db_cursor
 from app.services.risk_config_service import risk_config_service
 from app.services.risk_profile_service import risk_profile_generator
-from app.services.voucher_risk_service import voucher_risk_service
+from app.services.voucher_risk_service import _simplify_tag_name, voucher_risk_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
 # ==================== 响应模型 ====================
 
+
 class RiskFactorResponse(BaseModel):
     """风险因素响应"""
+
     name: str
     weight: float
     score: float
@@ -31,6 +37,7 @@ class RiskFactorResponse(BaseModel):
 
 class RiskProfileResponse(BaseModel):
     """风险画像响应"""
+
     id: str
     project_id: str
     subject_code: str
@@ -46,6 +53,7 @@ class RiskProfileResponse(BaseModel):
 
 class ProjectRiskOverviewResponse(BaseModel):
     """项目风险概览响应"""
+
     id: str
     project_id: str
     overall_risk_score: float
@@ -58,6 +66,7 @@ class ProjectRiskOverviewResponse(BaseModel):
 
 class CounterpartyRiskResponse(BaseModel):
     """交易对手风险响应"""
+
     id: str
     project_id: str
     counterparty_name: str
@@ -73,6 +82,7 @@ class CounterpartyRiskResponse(BaseModel):
 
 class TimeRiskResponse(BaseModel):
     """时间维度风险响应"""
+
     id: str
     project_id: str
     period: str
@@ -86,6 +96,7 @@ class TimeRiskResponse(BaseModel):
 
 class TransactionRiskItem(BaseModel):
     """交易风险项"""
+
     id: str
     voucher_no: str
     voucher_date: str | None
@@ -103,6 +114,7 @@ class TransactionRiskItem(BaseModel):
 
 class TransactionListResponse(BaseModel):
     """交易风险列表响应"""
+
     items: list[TransactionRiskItem]
     total: int
     page: int
@@ -112,6 +124,7 @@ class TransactionListResponse(BaseModel):
 
 class RiskTagStatistics(BaseModel):
     """风险标签统计"""
+
     tag_code: str
     tag_name: str
     tag_category: str
@@ -121,12 +134,14 @@ class RiskTagStatistics(BaseModel):
 
 class BatchAddSamplingRequest(BaseModel):
     """批量加入抽样请求"""
+
     voucher_ids: list[str]
     reason: str | None = "风险画像批量添加"
 
 
 class BatchAddSamplingResponse(BaseModel):
     """批量加入抽样响应"""
+
     success: bool
     record_id: str
     added_count: int
@@ -135,31 +150,37 @@ class BatchAddSamplingResponse(BaseModel):
 
 class UpdateWeightsRequest(BaseModel):
     """更新权重请求"""
+
     weights: dict[str, float]
 
 
 class UpdateThresholdsRequest(BaseModel):
     """更新阈值请求"""
+
     thresholds: dict[str, int]
 
 
 class ToggleRuleRequest(BaseModel):
     """切换规则请求"""
+
     enabled: bool
 
 
 class SaveTemplateRequest(BaseModel):
     """保存模板请求"""
+
     template_name: str
 
 
 class LoadTemplateRequest(BaseModel):
     """加载模板请求"""
+
     template_name: str
 
 
 class LayeredSamplingResponse(BaseModel):
     """分层抽样响应"""
+
     layers: list[dict[str, Any]]
     total_sample_size: int
     recommendation: str
@@ -168,19 +189,27 @@ class LayeredSamplingResponse(BaseModel):
 def _build_risk_profile_response(p) -> RiskProfileResponse:
     """RiskProfile → RiskProfileResponse 工厂函数"""
     return RiskProfileResponse(
-        id=p.id, project_id=p.project_id,
-        subject_code=p.subject_code, subject_name=p.subject_name,
-        risk_level=p.risk_level.value, risk_score=p.risk_score,
+        id=p.id,
+        project_id=p.project_id,
+        subject_code=p.subject_code,
+        subject_name=p.subject_name,
+        risk_level=p.risk_level.value,
+        risk_score=p.risk_score,
         risk_factors=[
-            RiskFactorResponse(name=f.name, weight=f.weight, score=f.score, description=f.description)
+            RiskFactorResponse(
+                name=f.name, weight=f.weight, score=f.score, description=f.description
+            )
             for f in p.risk_factors
         ],
-        material_amount=p.material_amount, anomaly_score=p.anomaly_score,
-        recommendation=p.recommendation, created_at=p.created_at
+        material_amount=p.material_amount,
+        anomaly_score=p.anomaly_score,
+        recommendation=p.recommendation,
+        created_at=p.created_at,
     )
 
 
 # ==================== 项目风险概览 ====================
+
 
 @router.get("/overview", response_model=ProjectRiskOverviewResponse)
 async def get_project_risk_overview(project_id: str):
@@ -199,7 +228,7 @@ async def get_project_risk_overview(project_id: str):
         dimension_scores=overview.dimension_scores,
         high_risk_subjects=overview.high_risk_subjects,
         risk_trend=overview.risk_trend,
-        generated_at=overview.generated_at
+        generated_at=overview.generated_at,
     )
 
 
@@ -217,21 +246,19 @@ async def generate_project_risk_overview(project_id: str):
         dimension_scores=overview.dimension_scores,
         high_risk_subjects=overview.high_risk_subjects,
         risk_trend=overview.risk_trend,
-        generated_at=overview.generated_at
+        generated_at=overview.generated_at,
     )
 
 
 @router.get("/trend")
-async def get_risk_trend(
-    project_id: str,
-    periods: int = Query(default=6, ge=1, le=24)
-):
+async def get_risk_trend(project_id: str, periods: int = Query(default=6, ge=1, le=24)):
     """获取风险趋势"""
     trend = risk_profile_generator._get_risk_trend(project_id, periods)
     return {"trend": trend}
 
 
 # ==================== 多维风险分析 ====================
+
 
 @router.get("/dimensions/counterparty", response_model=list[CounterpartyRiskResponse])
 async def get_counterparty_risk_analysis(project_id: str):
@@ -253,7 +280,7 @@ async def get_counterparty_risk_analysis(project_id: str):
             is_new_customer=r.is_new_customer,
             risk_score=r.risk_score,
             risk_level=r.risk_level,
-            risk_factors=r.risk_factors
+            risk_factors=r.risk_factors,
         )
         for r in risks
     ]
@@ -261,8 +288,7 @@ async def get_counterparty_risk_analysis(project_id: str):
 
 @router.get("/dimensions/time", response_model=list[TimeRiskResponse])
 async def get_time_risk_analysis(
-    project_id: str,
-    period_type: str = Query(default="monthly", pattern="^(monthly|quarterly)$")
+    project_id: str, period_type: str = Query(default="monthly", pattern="^(monthly|quarterly)$")
 ):
     """获取时间维度风险分析"""
     analyses = risk_profile_generator.get_time_risk_analysis(project_id)
@@ -280,7 +306,7 @@ async def get_time_risk_analysis(
             transaction_count=a.transaction_count,
             volatility_score=a.volatility_score,
             period_end_concentration=a.period_end_concentration,
-            anomaly_indicators=a.anomaly_indicators
+            anomaly_indicators=a.anomaly_indicators,
         )
         for a in analyses
     ]
@@ -300,7 +326,7 @@ async def get_document_completeness(project_id: str):
             LEFT JOIN voucher_attachments va ON v.id = va.voucher_id
             WHERE v.project_id = ?
             """,
-            [project_id]
+            [project_id],
         )
         row = cursor.fetchone()
 
@@ -321,14 +347,14 @@ async def get_document_completeness(project_id: str):
             ORDER BY missing DESC
             LIMIT 10
             """,
-            [project_id]
+            [project_id],
         )
         by_subject = [
             {
                 "subject_name": row[0],
                 "total": row[1],
                 "missing": row[2],
-                "missing_rate": round(row[2] / row[1] * 100, 2) if row[1] > 0 else 0
+                "missing_rate": round(row[2] / row[1] * 100, 2) if row[1] > 0 else 0,
             }
             for row in cursor.fetchall()
         ]
@@ -338,11 +364,12 @@ async def get_document_completeness(project_id: str):
         "with_attachment": with_attachment,
         "missing_attachment": total - with_attachment,
         "completeness_rate": round(with_attachment / total * 100, 2) if total > 0 else 0,
-        "by_subject": by_subject
+        "by_subject": by_subject,
     }
 
 
 # ==================== 交易风险清单 ====================
+
 
 @router.get("/transactions", response_model=TransactionListResponse)
 async def get_transaction_risk_list(
@@ -355,7 +382,7 @@ async def get_transaction_risk_list(
     counterparty: str | None = None,
     subject_code: str | None = None,
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=50, ge=1, le=200)
+    page_size: int = Query(default=50, ge=1, le=200),
 ):
     """获取交易风险清单（支持高级筛选）"""
     filters = {}
@@ -393,7 +420,7 @@ async def get_transaction_risk_detail(project_id: str, voucher_id: str):
             FROM vouchers
             WHERE id = ? AND project_id = ?
             """,
-            [voucher_id, project_id]
+            [voucher_id, project_id],
         )
         row = cursor.fetchone()
 
@@ -401,19 +428,27 @@ async def get_transaction_risk_detail(project_id: str, voucher_id: str):
             raise HTTPException(status_code=404, detail="凭证不存在")
 
         import json
+
         risk_tags = json.loads(row[10]) if isinstance(row[10], str) else row[10] or []
         ai_analysis = json.loads(row[11]) if isinstance(row[11], str) else row[11] or {}
+
+        # 简化风险标签
+        for tag in risk_tags:
+            if isinstance(tag, dict):
+                name = _simplify_tag_name(tag.get("tag_name", tag.get("name", "")))
+                tag["tag_name"] = name
+                tag["name"] = name
 
         # 构建风险因素说明
         risk_factors = []
         for tag in risk_tags:
             if isinstance(tag, dict):
-                risk_factors.append(tag.get('name', ''))
+                risk_factors.append(_simplify_tag_name(tag.get("name", "")))
 
         # 添加AI分析的风险因素
         if ai_analysis:
-            ai_explanation = ai_analysis.get('explanation', '')
-            ai_attention = ai_analysis.get('audit_attention', [])
+            ai_explanation = ai_analysis.get("explanation", "")
+            ai_attention = ai_analysis.get("audit_attention", [])
             if ai_explanation and ai_explanation not in risk_factors:
                 risk_factors.append(f"AI分析: {ai_explanation}")
             for attention in ai_attention:
@@ -433,29 +468,25 @@ async def get_transaction_risk_detail(project_id: str, voucher_id: str):
             "risk_level": row[9] or "low",
             "risk_tags": risk_tags,
             "risk_factors": risk_factors,
-            "ai_analysis": ai_analysis
+            "ai_analysis": ai_analysis,
         }
 
 
 @router.post("/transactions/batch-add-sampling", response_model=BatchAddSamplingResponse)
-async def batch_add_to_sampling(
-    project_id: str,
-    request: BatchAddSamplingRequest
-):
+async def batch_add_to_sampling(project_id: str, request: BatchAddSamplingRequest):
     """批量添加交易到抽样清单"""
     if not request.voucher_ids:
         raise HTTPException(status_code=400, detail="凭证ID列表不能为空")
 
     result = voucher_risk_service.batch_add_to_sampling(
-        project_id,
-        request.voucher_ids,
-        request.reason or "风险画像批量添加"
+        project_id, request.voucher_ids, request.reason or "风险画像批量添加"
     )
 
     return BatchAddSamplingResponse(**result)
 
 
 # ==================== 风险标签统计 ====================
+
 
 @router.get("/tags", response_model=list[RiskTagStatistics])
 async def get_risk_tags(project_id: str):
@@ -474,18 +505,19 @@ async def get_voucher_risk_tags(project_id: str, voucher_id: str):
             FROM voucher_risk_tags
             WHERE project_id = ? AND voucher_id = ?
             """,
-            [project_id, voucher_id]
+            [project_id, voucher_id],
         )
         rows = cursor.fetchall()
 
         import json
+
         return [
             {
                 "tag_code": row[0],
                 "tag_name": row[1],
                 "tag_category": row[2],
                 "severity": row[3],
-                "details": json.loads(row[4]) if isinstance(row[4], str) else row[4]
+                "details": json.loads(row[4]) if isinstance(row[4], str) else row[4],
             }
             for row in rows
         ]
@@ -493,11 +525,9 @@ async def get_voucher_risk_tags(project_id: str, voucher_id: str):
 
 # ==================== 高风险科目 ====================
 
+
 @router.get("/high-risk-subjects")
-async def get_high_risk_subjects(
-    project_id: str,
-    limit: int = Query(default=5, ge=1, le=20)
-):
+async def get_high_risk_subjects(project_id: str, limit: int = Query(default=5, ge=1, le=20)):
     """获取高风险科目TOP N"""
     profiles = risk_profile_generator.get_project_profiles(project_id)
 
@@ -510,13 +540,14 @@ async def get_high_risk_subjects(
             "risk_score": p.risk_score,
             "risk_level": p.risk_level.value,
             "material_amount": p.material_amount,
-            "recommendation": p.recommendation
+            "recommendation": p.recommendation,
         }
         for p in sorted_profiles
     ]
 
 
 # ==================== 科目风险画像 ====================
+
 
 @router.get("/subjects", response_model=list[RiskProfileResponse])
 async def get_subject_profiles(project_id: str):
@@ -528,8 +559,7 @@ async def get_subject_profiles(project_id: str):
 
 @router.post("/subjects/generate", response_model=list[RiskProfileResponse])
 async def generate_subject_profiles(
-    project_id: str,
-    use_ai: bool = Query(default=True, description="是否启用AI增强分析")
+    project_id: str, use_ai: bool = Query(default=True, description="是否启用AI增强分析")
 ):
     """
     生成科目风险画像
@@ -545,13 +575,14 @@ async def generate_subject_profiles(
     else:
         # 快速模式：使用线程池执行同步方法
         import concurrent.futures
+
         loop = asyncio.get_event_loop()
         with concurrent.futures.ThreadPoolExecutor() as executor:
             profiles = await loop.run_in_executor(
                 executor,
                 risk_profile_generator.generate_project_profiles,
                 project_id,
-                False  # use_ai=False
+                False,  # use_ai=False
             )
 
     return [_build_risk_profile_response(p) for p in profiles]
@@ -570,12 +601,13 @@ async def get_subject_profile_detail(project_id: str, subject_code: str):
 
 # ==================== 分层抽样建议 ====================
 
+
 @router.get("/layered-sampling", response_model=LayeredSamplingResponse)
 async def get_layered_sampling_recommendation(
     project_id: str,
     high_ratio: float = Query(default=1.0, ge=0, le=1),
     medium_ratio: float = Query(default=0.3, ge=0, le=1),
-    low_ratio: float = Query(default=0.05, ge=0, le=1)
+    low_ratio: float = Query(default=0.05, ge=0, le=1),
 ):
     """获取分层抽样建议"""
     result = risk_profile_generator.calculate_layered_sample_size(
@@ -587,6 +619,7 @@ async def get_layered_sampling_recommendation(
 
 # ==================== 风险配置 ====================
 
+
 @router.get("/config/weights")
 async def get_risk_weights(project_id: str):
     """获取风险权重配置"""
@@ -594,16 +627,13 @@ async def get_risk_weights(project_id: str):
 
 
 @router.put("/config/weights")
-async def update_risk_weights(
-    project_id: str,
-    request: UpdateWeightsRequest
-):
+async def update_risk_weights(project_id: str, request: UpdateWeightsRequest):
     """更新风险权重配置"""
     try:
         result = risk_config_service.update_weights(project_id, request.weights)
         return {"success": True, "weights": result}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from None
 
 
 @router.get("/config/thresholds")
@@ -613,16 +643,13 @@ async def get_risk_thresholds(project_id: str):
 
 
 @router.put("/config/thresholds")
-async def update_risk_thresholds(
-    project_id: str,
-    request: UpdateThresholdsRequest
-):
+async def update_risk_thresholds(project_id: str, request: UpdateThresholdsRequest):
     """更新风险阈值配置"""
     try:
         result = risk_config_service.update_thresholds(project_id, request.thresholds)
         return {"success": True, "thresholds": result}
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from None
 
 
 @router.get("/config/rules")
@@ -632,17 +659,13 @@ async def get_risk_rules(project_id: str):
 
 
 @router.put("/config/rules/{rule_code}")
-async def toggle_risk_rule(
-    project_id: str,
-    rule_code: str,
-    request: ToggleRuleRequest
-):
+async def toggle_risk_rule(project_id: str, rule_code: str, request: ToggleRuleRequest):
     """切换规则开关"""
     try:
         result = risk_config_service.toggle_rule(project_id, rule_code, request.enabled)
         return result
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from None
 
 
 @router.get("/config/templates")
@@ -652,26 +675,20 @@ async def get_risk_templates(project_id: str):
 
 
 @router.post("/config/templates/save")
-async def save_risk_template(
-    project_id: str,
-    request: SaveTemplateRequest
-):
+async def save_risk_template(project_id: str, request: SaveTemplateRequest):
     """保存当前配置为模板"""
     result = risk_config_service.save_template(project_id, request.template_name)
     return result
 
 
 @router.post("/config/templates/load")
-async def load_risk_template(
-    project_id: str,
-    request: LoadTemplateRequest
-):
+async def load_risk_template(project_id: str, request: LoadTemplateRequest):
     """加载配置模板"""
     try:
         result = risk_config_service.load_template(project_id, request.template_name)
         return result
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=404, detail=str(e)) from None
 
 
 @router.delete("/config/templates/{template_name}")
@@ -696,18 +713,12 @@ async def reset_config_to_default(project_id: str):
 
 # ==================== 导出功能 ====================
 
-import csv
-import io
-from datetime import datetime as dt
-
-from fastapi.responses import StreamingResponse
-
 
 @router.get("/export/excel")
 async def export_risk_excel(
     project_id: str,
     risk_level: str | None = Query(default=None, pattern="^(high|medium|low)$"),
-    include_tags: bool = Query(default=True)
+    include_tags: bool = Query(default=True),
 ):
     """导出风险清单为CSV（Excel兼容）"""
     filters = {}
@@ -723,7 +734,17 @@ async def export_risk_excel(
     writer = csv.writer(output)
 
     # 写入标题行
-    headers = ["凭证号", "日期", "金额", "科目代码", "科目名称", "交易对手", "摘要", "风险分数", "风险等级"]
+    headers = [
+        "凭证号",
+        "日期",
+        "金额",
+        "科目代码",
+        "科目名称",
+        "交易对手",
+        "摘要",
+        "风险分数",
+        "风险等级",
+    ]
     if include_tags:
         headers.append("风险标签")
     writer.writerow(headers)
@@ -739,10 +760,12 @@ async def export_risk_excel(
             item.get("counterparty", ""),
             item.get("description", ""),
             item.get("risk_score", 0),
-            getRiskLabel(item.get("risk_level", "low"))
+            get_risk_label(item.get("risk_level", "low")),
         ]
         if include_tags:
-            tags = ", ".join([t.get("name", "") for t in item.get("risk_tags", [])])
+            tags = ", ".join(
+                [_simplify_tag_name(t.get("name", "")) for t in item.get("risk_tags", [])]
+            )
             row.append(tags)
         writer.writerow(row)
 
@@ -754,16 +777,16 @@ async def export_risk_excel(
         project_row = cursor.fetchone()
         project_name = project_row[0] if project_row else "项目"
 
-    filename = f"{project_name}_风险清单_{dt.now().strftime('%Y%m%d_%H%M%S')}.csv"
+    filename = f"{project_name}_风险清单_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
 
     return StreamingResponse(
-        io.BytesIO(output.getvalue().encode('utf-8-sig')),  # 添加BOM以支持Excel打开
+        io.BytesIO(output.getvalue().encode("utf-8-sig")),  # 添加BOM以支持Excel打开
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
 
 
-def getRiskLabel(level: str) -> str:
+def get_risk_label(level: str) -> str:
     """获取风险等级标签"""
     labels = {"high": "高风险", "medium": "中风险", "low": "低风险"}
     return labels.get(level, level)
@@ -787,11 +810,11 @@ async def export_subject_risk_excel(project_id: str):
         row = [
             p.subject_code,
             p.subject_name,
-            getRiskLabel(p.risk_level.value),
+            get_risk_label(p.risk_level.value),
             round(p.risk_score, 2),
             p.material_amount,
             p.anomaly_score,
-            p.recommendation[:100] if p.recommendation else ""
+            p.recommendation[:100] if p.recommendation else "",
         ]
         writer.writerow(row)
 
@@ -803,12 +826,12 @@ async def export_subject_risk_excel(project_id: str):
         project_row = cursor.fetchone()
         project_name = project_row[0] if project_row else "项目"
 
-    filename = f"{project_name}_科目风险画像_{dt.now().strftime('%Y%m%d_%H%M%S')}.csv"
+    filename = f"{project_name}_科目风险画像_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
 
     return StreamingResponse(
-        io.BytesIO(output.getvalue().encode('utf-8-sig')),
+        io.BytesIO(output.getvalue().encode("utf-8-sig")),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
 
 
@@ -828,29 +851,29 @@ async def export_risk_summary(project_id: str):
     # 生成摘要
     summary = {
         "project_id": project_id,
-        "generated_at": dt.now().isoformat(),
+        "generated_at": datetime.now().isoformat(),
         "overall_risk": {
             "score": overview.overall_risk_score if overview else 0,
-            "level": overview.overall_risk_level if overview else "unknown"
+            "level": overview.overall_risk_level if overview else "unknown",
         },
         "subject_statistics": {
             "total_subjects": len(profiles),
-            "risk_distribution": risk_distribution
+            "risk_distribution": risk_distribution,
         },
         "counterparty_statistics": {
             "total_counterparties": len(counterparty_risks),
             "related_party_count": sum(1 for c in counterparty_risks if c.is_related_party),
-            "new_customer_count": sum(1 for c in counterparty_risks if c.is_new_customer)
+            "new_customer_count": sum(1 for c in counterparty_risks if c.is_new_customer),
         },
         "top_risk_subjects": [
             {
                 "code": p.subject_code,
                 "name": p.subject_name,
                 "score": p.risk_score,
-                "level": p.risk_level.value
+                "level": p.risk_level.value,
             }
             for p in sorted(profiles, key=lambda x: x.risk_score, reverse=True)[:5]
-        ]
+        ],
     }
 
     return summary
@@ -858,8 +881,10 @@ async def export_risk_summary(project_id: str):
 
 # ==================== 执行风险分层抽样 ====================
 
+
 class ExecuteLayeredSamplingRequest(BaseModel):
     """执行分层抽样请求"""
+
     high_ratio: float = Field(default=1.0, ge=0, le=1, description="高风险抽样比例")
     medium_ratio: float = Field(default=0.3, ge=0, le=1, description="中风险抽样比例")
     low_ratio: float = Field(default=0.05, ge=0, le=1, description="低风险抽样比例")
@@ -868,6 +893,7 @@ class ExecuteLayeredSamplingRequest(BaseModel):
 
 class LayeredSamplingResult(BaseModel):
     """分层抽样结果"""
+
     record_id: str
     total_sample_size: int
     high_risk_count: int
@@ -879,8 +905,7 @@ class LayeredSamplingResult(BaseModel):
 
 @router.post("/execute-layered-sampling", response_model=LayeredSamplingResult)
 async def execute_layered_sampling(
-    project_id: str,
-    request: ExecuteLayeredSamplingRequest = ExecuteLayeredSamplingRequest()
+    project_id: str, request: ExecuteLayeredSamplingRequest = ExecuteLayeredSamplingRequest()
 ):
     """
     执行风险分层抽样。根据凭证风险等级分层抽样，支持AI增强分析。
@@ -891,6 +916,7 @@ async def execute_layered_sampling(
         logger.info(f"[分层抽样] 开始AI增强分析，项目: {project_id}")
         try:
             from app.services.voucher_risk_service import voucher_risk_service
+
             await voucher_risk_service.batch_analyze_vouchers(project_id, use_ai=True)
         except Exception as e:
             logger.error(f"[分层抽样] AI分析失败: {e}")
@@ -900,9 +926,73 @@ async def execute_layered_sampling(
             project_id=project_id,
             high_ratio=request.high_ratio,
             medium_ratio=request.medium_ratio,
-            low_ratio=request.low_ratio
+            low_ratio=request.low_ratio,
         )
         return LayeredSamplingResult(**result)
     except ValueError as e:
         status_code = 404 if "不存在" in str(e) else 400
-        raise HTTPException(status_code=status_code, detail=str(e))
+        raise HTTPException(status_code=status_code, detail=str(e)) from None
+
+
+@router.post("/cache/clear")
+async def clear_risk_cache(project_id: str):
+    """
+    清除风险分析缓存。关闭浏览器后前端调用此接口，
+    使下次访问时必须重新进行AI风险分析。
+    """
+    try:
+        with get_db_cursor() as cursor:
+            # 统计待清除数量
+            cursor.execute(
+                (
+                    "SELECT COUNT(*) FROM vouchers "
+                    "WHERE project_id = ? AND risk_analyzed_at IS NOT NULL"
+                ),
+                [project_id],
+            )
+            voucher_count = cursor.fetchone()[0]
+
+            cursor.execute(
+                "SELECT COUNT(*) FROM population_risk_analyses WHERE project_id = ?",
+                [project_id],
+            )
+            analysis_count = cursor.fetchone()[0]
+
+            # 清除凭证级风险缓存
+            cursor.execute(
+                """UPDATE vouchers SET
+                   risk_score = NULL, risk_level = NULL,
+                   risk_tags = NULL, ai_analysis = NULL,
+                   risk_analyzed_at = NULL, risk_data_hash = NULL
+                   WHERE project_id = ?""",
+                [project_id],
+            )
+
+            # 清除凭证风险标签
+            cursor.execute(
+                """DELETE FROM voucher_risk_tags
+                   WHERE voucher_id IN (SELECT id FROM vouchers WHERE project_id = ?)""",
+                [project_id],
+            )
+
+            # 清除总体风险分析记录
+            cursor.execute(
+                "DELETE FROM population_risk_analyses WHERE project_id = ?",
+                [project_id],
+            )
+
+            get_db().commit()
+
+        logger.info(
+            f"已清除项目 {project_id} 的风险缓存: "
+            f"{voucher_count} 条凭证, {analysis_count} 条分析记录"
+        )
+        return {
+            "success": True,
+            "message": f"已清除 {voucher_count} 条凭证风险缓存和 {analysis_count} 条分析记录",
+            "voucher_count": voucher_count,
+            "analysis_count": analysis_count,
+        }
+    except Exception as e:
+        logger.error(f"清除风险缓存失败: {e}")
+        raise HTTPException(status_code=500, detail=f"清除缓存失败: {e}") from None

@@ -14,8 +14,9 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://192.168.1.59:9000',  // 后端服务地址
-        changeOrigin: true
+        target: 'http://localhost:9000',  // 后端服务地址
+        changeOrigin: true,
+        timeout: 600000  // 10分钟，支持AI分析等耗时操作
       }
     }
   }

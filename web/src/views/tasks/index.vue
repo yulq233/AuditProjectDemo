@@ -104,7 +104,7 @@ const getTaskStatusLabel = (s) => {
 }
 
 const viewTask = (row) => {
-  // TODO: 查看任务详情 — 可跳转详情页或弹窗
+  ElMessage.info(`任务: ${row.title || '无标题'}`)
 }
 
 const loadTasks = async () => {

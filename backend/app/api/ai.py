@@ -4,6 +4,7 @@ AI服务API
 
 import json
 import logging
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -11,13 +12,13 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
-from app.core.database import get_db_cursor
+from app.core.database import get_db, get_db_cursor
 from app.services.ai_sampling_service import (
-    intelligent_sampler,
     risk_analyzer,
     voucher_understanding_service,
 )
 from app.services.ai_usage_service import ai_usage_query
+from app.services.audit_trail_service import audit_trail
 from app.services.embedding_service import semantic_search_service
 from app.services.llm_service import LLMConfig, LLMFactory, llm_service
 from app.services.voucher_risk_service import voucher_risk_service
@@ -59,16 +60,6 @@ class AIIntelligentSampleRequest(BaseModel):
     project_id: str = Field(..., description="项目ID")
     sample_size: int = Field(default=50, ge=1, le=500, description="期望样本量")
     focus_areas: list[str] | None = Field(None, description="重点关注领域")
-
-
-class IntelligentSampleResponse(BaseModel):
-    """智能抽样响应"""
-
-    project_id: str
-    total_analyzed: int
-    recommendations: list[dict[str, Any]]
-    risk_summary: dict[str, int]
-    strategy_suggestion: str
 
 
 class ModelInfo(BaseModel):
@@ -199,9 +190,9 @@ async def update_ai_config(config: AIConfigUpdate):
         return {"message": "配置更新成功", "provider": config.provider, "model": config.model}
 
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from None
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"配置失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"配置失败: {str(e)}") from None
     finally:
         # 确保关闭临时adapter
         if adapter:
@@ -326,16 +317,73 @@ async def get_purpose_configs():
 @router.put("/config/purposes")
 async def update_purpose_configs(request: PurposeConfigUpdateRequest):
     """
-    更新用途配置
-
-    注：此API仅更新内存中的配置，持久化需要修改.env文件
+    更新用途配置（持久化到数据库，重启后仍生效）
     """
+    from app.services.llm_service import llm_service_manager
+
     updated = []
     for cfg in request.configs:
-        # 这里只做简单验证，实际配置更新需要修改settings或环境变量
-        updated.append({"purpose": cfg.purpose, "model": cfg.model, "status": "updated"})
+        settings.update_purpose_config(
+            purpose=cfg.purpose,
+            provider=cfg.provider,
+            model=cfg.model,
+            temperature=cfg.temperature,
+            max_tokens=cfg.max_tokens,
+        )
+        # 刷新LLM服务实例使配置立即生效
+        await llm_service_manager.refresh_service(cfg.purpose)
 
-    return {"message": "配置已更新", "updated": updated}
+        # 持久化到数据库，重启后 load_ai_configs_from_db() 可读取
+        _save_purpose_config_to_db(cfg)
+
+        updated.append(
+            {
+                "purpose": cfg.purpose,
+                "provider": cfg.provider,
+                "model": cfg.model,
+                "status": "updated",
+            }
+        )
+
+    return {"message": "配置已更新并持久化", "updated": updated}
+
+
+def _save_purpose_config_to_db(cfg) -> None:
+    """将用途配置持久化到 risk_configurations 表"""
+    import uuid
+
+    config_data = {
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "temperature": cfg.temperature,
+        "max_tokens": cfg.max_tokens,
+    }
+
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            "SELECT id FROM risk_configurations WHERE config_type = 'ai_model' AND config_name = ?",
+            [cfg.purpose],
+        )
+        row = cursor.fetchone()
+        if row:
+            cursor.execute(
+                (
+                    "UPDATE risk_configurations "
+                    "SET config_data = ?, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ?"
+                ),
+                [json.dumps(config_data, ensure_ascii=False), row[0]],
+            )
+        else:
+            cursor.execute(
+                (
+                    "INSERT INTO risk_configurations "
+                    "(id, project_id, config_type, config_name, config_data, is_active) "
+                    "VALUES (?, NULL, 'ai_model', ?, ?, TRUE)"
+                ),
+                [str(uuid.uuid4()), cfg.purpose, json.dumps(config_data, ensure_ascii=False)],
+            )
+        get_db().commit()
 
 
 @router.post("/test-purpose-model")
@@ -390,7 +438,7 @@ async def test_purpose_model(request: PurposeModelTestRequest):
             await adapter.close()
 
 
-@router.post("/analyze", response_model=AIAnalyzeResponse)
+@router.post("/analyze")
 async def analyze_vouchers(request: AIAnalyzeRequest, background_tasks: BackgroundTasks):
     """
     分析凭证风险
@@ -412,28 +460,39 @@ async def analyze_vouchers(request: AIAnalyzeRequest, background_tasks: Backgrou
         if request.voucher_ids:
             placeholders = ",".join(["?" for _ in request.voucher_ids])
             cursor.execute(
-                f"""
-                SELECT id, voucher_no, voucher_date, amount,
-                       subject_code, subject_name, description, counterparty,
-                       (SELECT COUNT(*) FROM voucher_attachments va WHERE va.voucher_id = v.id) + CASE WHEN v.attachment_path IS NOT NULL THEN 1 ELSE 0 END as has_attachment,
-                       (SELECT COUNT(*) FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.recognition_result IS NOT NULL) as attachment_analyzed
-                FROM vouchers v
-                WHERE project_id = ? AND id IN ({placeholders})
-                """,
+                (
+                    f"SELECT id, voucher_no, voucher_date, amount, "
+                    f"subject_code, subject_name, description, counterparty, "
+                    f"(SELECT COUNT(*) FROM voucher_attachments va "
+                    f"WHERE va.voucher_id = v.id) "
+                    f"+ CASE WHEN v.attachment_path IS NOT NULL "
+                    f"THEN 1 ELSE 0 END as has_attachment, "
+                    f"(SELECT COUNT(*) FROM voucher_attachments va "
+                    f"WHERE va.voucher_id = v.id "
+                    f"AND va.recognition_result IS NOT NULL) "
+                    f"as attachment_analyzed "
+                    f"FROM vouchers v "
+                    f"WHERE project_id = ? AND id IN ({placeholders})"
+                ),
                 [request.project_id] + request.voucher_ids,
             )
         else:
             cursor.execute(
-                """
-                SELECT id, voucher_no, voucher_date, amount,
-                       subject_code, subject_name, description, counterparty,
-                       (SELECT COUNT(*) FROM voucher_attachments va WHERE va.voucher_id = v.id) + CASE WHEN v.attachment_path IS NOT NULL THEN 1 ELSE 0 END as has_attachment,
-                       (SELECT COUNT(*) FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.recognition_result IS NOT NULL) as attachment_analyzed
-                FROM vouchers v
-                WHERE project_id = ?
-                ORDER BY amount DESC
-                LIMIT 100
-                """,
+                (
+                    "SELECT id, voucher_no, voucher_date, amount, "
+                    "subject_code, subject_name, description, counterparty, "
+                    "(SELECT COUNT(*) FROM voucher_attachments va "
+                    "WHERE va.voucher_id = v.id) "
+                    "+ CASE WHEN v.attachment_path IS NOT NULL "
+                    "THEN 1 ELSE 0 END as has_attachment, "
+                    "(SELECT COUNT(*) FROM voucher_attachments va "
+                    "WHERE va.voucher_id = v.id "
+                    "AND va.recognition_result IS NOT NULL) "
+                    "as attachment_analyzed "
+                    "FROM vouchers v "
+                    "WHERE project_id = ? "
+                    "ORDER BY amount DESC"
+                ),
                 [request.project_id],
             )
 
@@ -460,18 +519,42 @@ async def analyze_vouchers(request: AIAnalyzeRequest, background_tasks: Backgrou
     ]
 
     try:
-        # 如果是总体风险分析类型，使用带附件识别的服务
+        # 如果是总体风险分析类型，异步执行（BackgroundTasks + 轮询）
         if request.analysis_type == "population_risk":
-            # 使用voucher_risk_service进行AI分析（包含附件识别预处理）
-            voucher_ids = [v["id"] for v in vouchers]
-            filters = {"voucher_ids": voucher_ids} if voucher_ids else None
-            risk_results = await voucher_risk_service.batch_analyze_vouchers(
-                project_id=request.project_id,
-                filters=filters,
-                use_ai=True,
-                save_results=False,  # 第二步不保存结果，只返回分析报告
+            analysis_id = str(uuid.uuid4())
+            voucher_ids_for_bg = [v["id"] for v in vouchers]
+
+            with get_db_cursor() as cursor:
+                cursor.execute(
+                    """INSERT INTO population_risk_analyses (id, project_id, voucher_count, status)
+                    VALUES (?, ?, ?, 'processing')""",
+                    [analysis_id, request.project_id, len(vouchers)],
+                )
+                get_db().commit()
+
+            filters = {"voucher_ids": voucher_ids_for_bg} if voucher_ids_for_bg else None
+            background_tasks.add_task(
+                _async_population_risk_analysis,
+                analysis_id,
+                request.project_id,
+                voucher_ids_for_bg,
+                vouchers,
+                filters,
             )
-            return _build_population_risk_response(request.project_id, vouchers, risk_results)
+
+            # 记录审计轨迹：AI分析
+            audit_trail.record_ai_analysis(
+                project_id=request.project_id,
+                analysis_type="总体风险",
+                voucher_count=len(vouchers),
+            )
+
+            return {
+                "analysis_id": analysis_id,
+                "status": "processing",
+                "voucher_count": len(vouchers),
+                "message": f"正在分析 {len(vouchers)} 张凭证，结果将在分析完成后自动展示",
+            }
 
         # 普通风险分析
         assessments = await risk_analyzer.batch_analyze(vouchers)
@@ -489,6 +572,13 @@ async def analyze_vouchers(request: AIAnalyzeRequest, background_tasks: Backgrou
             for a in assessments
         ]
 
+        # 记录审计轨迹：AI分析
+        audit_trail.record_ai_analysis(
+            project_id=request.project_id,
+            analysis_type="风险",
+            voucher_count=len(vouchers),
+        )
+
         return AIAnalyzeResponse(
             analysis_id=f"analysis_{request.project_id}_{datetime.now().strftime('%Y%m%d%H%M%S')}",
             status="completed",
@@ -498,14 +588,83 @@ async def analyze_vouchers(request: AIAnalyzeRequest, background_tasks: Backgrou
 
     except Exception as e:
         logger.error(f"AI分析失败: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"分析失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"分析失败: {str(e)}") from None
 
 
-def _build_population_risk_response(
+@router.get("/projects/{project_id}/population-risk-status/{analysis_id}")
+async def get_population_risk_status(project_id: str, analysis_id: str):
+    """查询总体风险分析状态（用于前端轮询）"""
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            """SELECT status, voucher_count, result_json, error_message
+            FROM population_risk_analyses
+            WHERE id=? AND project_id=?""",
+            [analysis_id, project_id],
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="分析记录不存在")
+
+        resp = {
+            "status": row[0],
+            "voucher_count": row[1],
+            "completed": row[0] in ("completed", "failed"),
+        }
+        if row[2]:
+            resp["result"] = json.loads(row[2]) if isinstance(row[2], str) else row[2]
+        if row[3]:
+            resp["error"] = row[3]
+        return resp
+
+
+async def _async_population_risk_analysis(
+    analysis_id: str,
+    project_id: str,
+    voucher_ids: list[str],
+    vouchers: list[dict[str, Any]],
+    filters: dict[str, Any] | None,
+):
+    """后台执行总体风险分析，完成后写 population_risk_analyses 表"""
+    logger.info(f"[总体风险分析] 后台开始: analysis_id={analysis_id}, 凭证数={len(voucher_ids)}")
+    try:
+        risk_results = await voucher_risk_service.batch_analyze_vouchers(
+            project_id=project_id,
+            filters=filters,
+            use_ai=True,
+            save_results=True,
+        )
+        result = _build_population_risk_result(project_id, vouchers, risk_results)
+
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """UPDATE population_risk_analyses
+                SET status='completed', result_json=?, completed_at=?
+                WHERE id=?""",
+                [json.dumps(result, ensure_ascii=False, default=str), datetime.now(), analysis_id],
+            )
+            get_db().commit()
+
+        logger.info(f"[总体风险分析] 后台完成: analysis_id={analysis_id}")
+    except Exception as e:
+        logger.error(f"[总体风险分析] 后台失败: analysis_id={analysis_id}, error={e}")
+        try:
+            with get_db_cursor() as cursor:
+                cursor.execute(
+                    """UPDATE population_risk_analyses
+                    SET status='failed', error_message=?, completed_at=?
+                    WHERE id=?""",
+                    [str(e)[:500], datetime.now(), analysis_id],
+                )
+                get_db().commit()
+        except Exception:
+            pass
+
+
+def _build_population_risk_result(
     project_id: str, vouchers: list[dict[str, Any]], assessments: list[Any]
-) -> AIAnalyzeResponse:
+) -> dict[str, Any]:
     """
-    构建总体风险分析报告
+    构建总体风险分析报告（返回 dict，用于异步存储或直接返回）
 
     返回符合前端抽样向导期望的格式
     """
@@ -517,6 +676,17 @@ def _build_population_risk_response(
     high_risk_count = 0
     medium_risk_count = 0
     low_risk_count = 0
+
+    # 查询凭证的风险分析时间（批量查询）
+    voucher_timestamps = {}
+    with get_db_cursor() as cursor:
+        voucher_ids = [v["id"] for v in vouchers]
+        placeholders = ",".join(["?" for _ in voucher_ids])
+        cursor.execute(
+            f"SELECT id, risk_analyzed_at FROM vouchers WHERE id IN ({placeholders})",
+            voucher_ids,
+        )
+        voucher_timestamps = {row[0]: row[1] for row in cursor.fetchall()}
 
     # 构建凭证风险详情列表
     voucher_risk_details = []
@@ -557,6 +727,7 @@ def _build_population_risk_response(
                 "ai_audit_attention": ai_audit_attention,
                 "has_attachment": has_attachment,
                 "attachment_analyzed": attachment_analyzed,
+                "risk_analyzed_at": voucher_timestamps.get(voucher["id"]),
             }
         )
 
@@ -591,23 +762,23 @@ def _build_population_risk_response(
         total_count, total_amount, avg_amount, high_risk_count, medium_risk_count, low_risk_count
     )
 
-    # 生成分层配置
+    # 生成分层配置（按金额分层，用于向导自动填充分层参数）
     stratification_config = {
         "layers": [
             {
-                "name": "高风险层",
+                "name": "大额层",
                 "min_amount": avg_amount * 2,
                 "max_amount": None,
                 "sampling_rate": 1.0,
             },
             {
-                "name": "中风险层",
+                "name": "中额层",
                 "min_amount": avg_amount * 0.5,
                 "max_amount": avg_amount * 2,
                 "sampling_rate": 0.3,
             },
             {
-                "name": "低风险层",
+                "name": "小额层",
                 "min_amount": 0,
                 "max_amount": avg_amount * 0.5,
                 "sampling_rate": 0.1,
@@ -631,12 +802,7 @@ def _build_population_risk_response(
         "voucher_risk_details": voucher_risk_details,
     }
 
-    return AIAnalyzeResponse(
-        analysis_id=f"population_risk_{project_id}_{datetime.now().strftime('%Y%m%d%H%M%S')}",
-        status="completed",
-        total_analyzed=total_count,
-        results=[population_risk_result],
-    )
+    return population_risk_result
 
 
 def _generate_stratification_suggestion(
@@ -721,46 +887,155 @@ def _simplify_risk_factor(factor: str, max_length: int = 12) -> str:
     return factor[:max_length] + "..."
 
 
-@router.post("/intelligent-sample", response_model=IntelligentSampleResponse)
-async def intelligent_sample(request: AIIntelligentSampleRequest):
+def _quick_select_for_ai(
+    project_id: str, sample_size: int, focus_areas: list[str] | None
+) -> list[str]:
+    """根据关注领域快速预选凭证（不依赖AI，用于立即返回）"""
+    with get_db_cursor() as cursor:
+        conditions = ["project_id = ?"]
+        params: list[Any] = [project_id]
+        order_by = "amount DESC"
+
+        if focus_areas:
+            or_parts = []
+            if "大额交易" in focus_areas:
+                or_parts.append("amount > 50000")
+            if "关联方" in focus_areas:
+                or_parts.append("(counterparty IS NOT NULL AND counterparty != '')")
+            if "跨期调整" in focus_areas:
+                or_parts.append("(description LIKE '%调整%' OR subject_name LIKE '%调整%')")
+            if "异常日期" in focus_areas:
+                or_parts.append(
+                    "(strftime('%m', voucher_date) IN ('01', '12') "
+                    "OR strftime('%w', voucher_date) IN ('0', '6'))"
+                )
+            if or_parts:
+                conditions.append(f"({' OR '.join(or_parts)})")
+
+        where = " AND ".join(conditions)
+        cursor.execute(
+            f"SELECT id FROM vouchers WHERE {where} ORDER BY {order_by} LIMIT ?",
+            params + [sample_size],
+        )
+        return [row[0] for row in cursor.fetchall()]
+
+
+@router.post("/intelligent-sample")
+async def intelligent_sample(
+    request: AIIntelligentSampleRequest, background_tasks: BackgroundTasks
+):
     """
     AI智能抽凭
 
-    基于AI分析推荐最优抽样方案
+    基于AI分析推荐最优抽样方案（异步：立即返回，AI分析在后台执行）
     """
+    from app.api.sampling import _async_ai_analysis
+
     # 验证项目
     with get_db_cursor() as cursor:
         cursor.execute("SELECT id FROM projects WHERE id = ?", [request.project_id])
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="项目不存在")
 
-    try:
-        # 执行智能抽样
-        result = await intelligent_sampler.recommend_samples(
-            project_id=request.project_id,
-            sample_size=request.sample_size,
-            focus_areas=request.focus_areas,
-        )
+    # 根据关注领域快速预选凭证（不依赖AI）
+    voucher_ids = _quick_select_for_ai(request.project_id, request.sample_size, request.focus_areas)
 
-        return IntelligentSampleResponse(
-            project_id=result.project_id,
-            total_analyzed=result.total_analyzed,
-            recommendations=[
-                {
-                    "voucher_id": r.voucher_id,
-                    "priority": r.priority,
-                    "reason": r.reason,
-                    "risk_indicators": r.risk_indicators,
-                    "recommended_action": r.recommended_action,
-                }
-                for r in result.recommendations
+    if not voucher_ids:
+        raise HTTPException(status_code=400, detail="项目中没有符合条件的凭证")
+
+    # 创建抽样记录和样本
+    record_id = str(uuid.uuid4())
+    now = datetime.now()
+    high_risk_count = 0
+    medium_risk_count = 0
+    low_risk_count = 0
+
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            (
+                "INSERT INTO sampling_records "
+                "(id, project_id, rule_name, rule_type, "
+                "sample_size, high_risk_count, medium_risk_count, "
+                "low_risk_count, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ),
+            [
+                record_id,
+                request.project_id,
+                "AI智能抽样",
+                "ai",
+                len(voucher_ids),
+                0,
+                0,
+                0,
+                "processing",
+                now,
             ],
-            risk_summary=result.risk_summary,
-            strategy_suggestion=result.strategy_suggestion,
         )
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"智能抽样失败: {str(e)}")
+        for vid in voucher_ids:
+            cursor.execute("SELECT amount FROM vouchers WHERE id = ?", [vid])
+            row = cursor.fetchone()
+            amount = float(row[0]) if row and row[0] else 0
+
+            risk_score = (
+                80
+                if amount > 100000
+                else (60 if amount > 50000 else (40 if amount > 10000 else 30))
+            )
+            risk_level = "high" if risk_score >= 70 else ("medium" if risk_score >= 40 else "low")
+            if risk_level == "high":
+                high_risk_count += 1
+            elif risk_level == "medium":
+                medium_risk_count += 1
+            else:
+                low_risk_count += 1
+
+            sample_id = str(uuid.uuid4())
+            cursor.execute(
+                """INSERT INTO samples
+                (id, project_id, record_id, voucher_id, risk_score, risk_level, reason, sampled_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    sample_id,
+                    request.project_id,
+                    record_id,
+                    vid,
+                    risk_score,
+                    risk_level,
+                    "AI智能抽样预选",
+                    now,
+                ],
+            )
+
+        cursor.execute(
+            (
+                "UPDATE sampling_records "
+                "SET high_risk_count=?, medium_risk_count=?, "
+                "low_risk_count=? WHERE id=?"
+            ),
+            [high_risk_count, medium_risk_count, low_risk_count, record_id],
+        )
+        get_db().commit()
+
+    # 记录审计轨迹：AI抽样
+    audit_trail.record_ai_analysis(
+        project_id=request.project_id,
+        analysis_type="智能抽样",
+        voucher_count=len(voucher_ids),
+    )
+
+    # 后台执行AI风险分析
+    background_tasks.add_task(
+        _async_ai_analysis, request.project_id, record_id, voucher_ids, "AI智能抽样"
+    )
+
+    return {
+        "record_id": record_id,
+        "sample_size": len(voucher_ids),
+        "status": "processing",
+        "message": "AI智能抽样已提交，风险分析将在后台执行",
+    }
 
 
 @router.post("/describe-voucher")
@@ -821,7 +1096,7 @@ async def describe_voucher(request: VoucherUnderstandingRequest):
         return {"voucher_id": request.voucher_id, "voucher": voucher, "understanding": result}
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"理解失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"理解失败: {str(e)}") from None
 
 
 @router.post("/semantic-search")
@@ -839,7 +1114,7 @@ async def semantic_search(request: SemanticSearchRequest):
         return {"query": request.query, "total": len(results), "results": results}
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"搜索失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"搜索失败: {str(e)}") from None
 
 
 @router.post("/projects/{project_id}/build-index")
@@ -901,7 +1176,7 @@ async def _build_index_task(project_id: str):
 
 
 # 附件识别函数已迁移至 app.services.ai_risk_service，此处保留重导出以兼容
-from app.services.ai_risk_service import recognize_voucher_attachments  # noqa: F401
+from app.services.ai_risk_service import recognize_voucher_attachments  # noqa: F401, E402
 
 # ==================== 用量统计API ====================
 
@@ -924,7 +1199,7 @@ async def get_usage_summary(
         return summary
     except Exception as e:
         logger.error(f"[用量统计] 查询失败: {e}")
-        raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}") from None
 
 
 @router.get("/usage/daily")
@@ -945,7 +1220,7 @@ async def get_daily_usage(
         return daily_data
     except Exception as e:
         logger.error(f"[每日用量] 查询失败: {e}")
-        raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}") from None
 
 
 @router.get("/logs")
@@ -976,7 +1251,7 @@ async def get_usage_logs(
         return logs
     except Exception as e:
         logger.error(f"[调用日志] 查询失败: {e}")
-        raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}") from None
 
 
 @router.get("/logs/{log_id}")
@@ -996,7 +1271,7 @@ async def get_log_detail(log_id: str):
         raise
     except Exception as e:
         logger.error(f"[日志详情] 查询失败: {e}")
-        raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}") from None
 
 
 @router.get("/providers")

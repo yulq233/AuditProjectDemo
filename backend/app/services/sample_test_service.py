@@ -3,49 +3,54 @@
 
 管理样本测试流程、AI测试、人工复核、错报记录
 """
-from typing import List, Dict, Any, Optional
+
+import base64
+import json
+import os
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
-import uuid
-import json
-import base64
-import os
+from enum import StrEnum
+from typing import Any
 
-from app.core.database import get_db_cursor, get_db
-from app.services.llm_service import llm_service, ChatMessage
-from app.services.ai_sampling_service import risk_analyzer, RiskAssessment
+from app.core.database import get_db, get_db_cursor
+from app.services.ai_sampling_service import risk_analyzer
+from app.services.llm_service import ChatMessage, get_recognition_service, get_risk_analysis_service
 
 
-class SampleTestStatus(str, Enum):
+class SampleTestStatus(StrEnum):
     """样本测试状态"""
-    PENDING = "pending"              # 待测试
-    TESTING = "testing"              # 测试中
-    COMPLETED = "completed"          # 已完成（正常）
+
+    PENDING = "pending"  # 待测试
+    TESTING = "testing"  # 测试中
+    COMPLETED = "completed"  # 已完成（正常）
     SUSPECTED_ERROR = "suspected_error"  # 疑似错报
-    NEEDS_REVIEW = "needs_review"    # 需人工复核
-    EXCEPTION = "exception"          # 异常
+    NEEDS_REVIEW = "needs_review"  # 需人工复核
+    EXCEPTION = "exception"  # 异常
 
 
-class AIConclusion(str, Enum):
+class AIConclusion(StrEnum):
     """AI判定结论"""
-    VALID = "valid"              # 真实合理
-    ABNORMAL = "abnormal"        # 存在异常
-    UNCERTAIN = "uncertain"      # 无法判断
+
+    VALID = "valid"  # 真实合理
+    ABNORMAL = "abnormal"  # 存在异常
+    UNCERTAIN = "uncertain"  # 无法判断
 
 
-class MisstatementType(str, Enum):
+class MisstatementType(StrEnum):
     """错报类型"""
-    AMOUNT_ERROR = "amount_error"          # 金额错误
-    MISSING_DOC = "missing_doc"            # 缺少支持性单据
-    FICTITIOUS = "fictitious"              # 虚构交易
-    CLASSIFICATION = "classification"      # 分类错误
-    OTHER = "other"                        # 其他
+
+    AMOUNT_ERROR = "amount_error"  # 金额错误
+    MISSING_DOC = "missing_doc"  # 缺少支持性单据
+    FICTITIOUS = "fictitious"  # 虚构交易
+    CLASSIFICATION = "classification"  # 分类错误
+    OTHER = "other"  # 其他
 
 
 @dataclass
 class MisstatementRecord:
     """错报记录"""
+
     id: str
     sample_id: str
     project_id: str
@@ -61,11 +66,7 @@ class MisstatementRecord:
 class SampleTestService:
     """样本测试服务"""
 
-    async def execute_ai_test(
-        self,
-        project_id: str,
-        sample_ids: List[str]
-    ) -> Dict[str, Any]:
+    async def execute_ai_test(self, project_id: str, sample_ids: list[str]) -> dict[str, Any]:
         """
         执行AI测试
 
@@ -82,7 +83,7 @@ class SampleTestService:
         tested_count = 0
         need_review_count = 0
         error_count = 0
-        final_statuses: Dict[str, str] = {}
+        final_statuses: dict[str, str] = {}
 
         # 批量获取所有样本数据（单次JOIN查询代替N次逐条查询）
         all_sample_data = self._batch_get_sample_data(sample_ids)
@@ -90,10 +91,7 @@ class SampleTestService:
         for sample_id in sample_ids:
             sample_data = all_sample_data.get(sample_id)
             if not sample_data:
-                results.append({
-                    "sample_id": sample_id,
-                    "error": "样本不存在"
-                })
+                results.append({"sample_id": sample_id, "error": "样本不存在"})
                 error_count += 1
                 final_statuses[sample_id] = SampleTestStatus.EXCEPTION.value
                 continue
@@ -102,46 +100,40 @@ class SampleTestService:
             self._update_sample_status(sample_id, SampleTestStatus.TESTING)
 
             try:
-                risk_assessment = await self._analyze_voucher_risk(
-                    sample_data['voucher']
-                )
+                risk_assessment = await self._analyze_voucher_risk(sample_data["voucher"])
 
                 evidence_result = await self._analyze_evidence_chain(
-                    sample_data['voucher'],
-                    sample_data.get('attachments', [])
+                    sample_data["voucher"], sample_data.get("attachments", [])
                 )
 
-                ai_conclusion = self._determine_conclusion(
-                    risk_assessment,
-                    evidence_result
-                )
+                ai_conclusion = self._determine_conclusion(risk_assessment, evidence_result)
 
                 self._save_ai_test_result(
                     sample_id=sample_id,
-                    voucher_id=sample_data['voucher']['id'],
+                    voucher_id=sample_data["voucher"]["id"],
                     conclusion=ai_conclusion,
                     risk_assessment=risk_assessment,
-                    evidence_result=evidence_result
+                    evidence_result=evidence_result,
                 )
 
                 if ai_conclusion == AIConclusion.ABNORMAL:
                     self._create_suspected_misstatement(
-                        sample_id=sample_id,
-                        project_id=project_id,
-                        risk_assessment=risk_assessment
+                        sample_id=sample_id, project_id=project_id, risk_assessment=risk_assessment
                     )
 
                 needs_review = ai_conclusion in [AIConclusion.ABNORMAL, AIConclusion.UNCERTAIN]
                 if needs_review:
                     need_review_count += 1
 
-                results.append({
-                    "sample_id": sample_id,
-                    "conclusion": ai_conclusion.value,
-                    "risk_level": risk_assessment.get('risk_level'),
-                    "confidence": risk_assessment.get('confidence'),
-                    "needs_review": needs_review
-                })
+                results.append(
+                    {
+                        "sample_id": sample_id,
+                        "conclusion": ai_conclusion.value,
+                        "risk_level": risk_assessment.get("risk_level"),
+                        "confidence": risk_assessment.get("confidence"),
+                        "needs_review": needs_review,
+                    }
+                )
                 tested_count += 1
 
                 if ai_conclusion == AIConclusion.ABNORMAL:
@@ -153,10 +145,7 @@ class SampleTestService:
 
             except Exception as e:
                 final_statuses[sample_id] = SampleTestStatus.EXCEPTION.value
-                results.append({
-                    "sample_id": sample_id,
-                    "error": str(e)
-                })
+                results.append({"sample_id": sample_id, "error": str(e)})
                 error_count += 1
 
         # 批量更新最终状态（单事务）
@@ -169,10 +158,10 @@ class SampleTestService:
             "total_tested": tested_count,
             "need_review_count": need_review_count,
             "error_count": error_count,
-            "results": results
+            "results": results,
         }
 
-    def _batch_get_sample_data(self, sample_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    def _batch_get_sample_data(self, sample_ids: list[str]) -> dict[str, dict[str, Any]]:
         """批量获取样本数据（单次JOIN查询）"""
         if not sample_ids:
             return {}
@@ -188,7 +177,7 @@ class SampleTestService:
                 JOIN vouchers v ON s.voucher_id = v.id
                 WHERE s.id IN ({placeholders})
                 """,
-                sample_ids
+                sample_ids,
             )
             sample_rows = {row[0]: row for row in cursor.fetchall()}
 
@@ -202,17 +191,21 @@ class SampleTestService:
                     FROM voucher_attachments
                     WHERE voucher_id IN ({va_placeholders})
                     """,
-                    voucher_ids
+                    voucher_ids,
                 )
                 attachments_by_voucher = {}
                 for row in cursor.fetchall():
                     vid = row[0]
                     if vid not in attachments_by_voucher:
                         attachments_by_voucher[vid] = []
-                    attachments_by_voucher[vid].append({
-                        "id": row[1], "file_name": row[2],
-                        "file_path": row[3], "recognition_result": row[4]
-                    })
+                    attachments_by_voucher[vid].append(
+                        {
+                            "id": row[1],
+                            "file_name": row[2],
+                            "file_path": row[3],
+                            "recognition_result": row[4],
+                        }
+                    )
             else:
                 attachments_by_voucher = {}
 
@@ -228,9 +221,9 @@ class SampleTestService:
                     "subject_code": row[5],
                     "subject_name": row[6],
                     "description": row[7],
-                    "counterparty": row[8]
+                    "counterparty": row[8],
                 },
-                "attachments": attachments_by_voucher.get(voucher_id, [])
+                "attachments": attachments_by_voucher.get(voucher_id, []),
             }
 
         return result
@@ -244,11 +237,23 @@ class SampleTestService:
                 SET test_status = ?, tested_at = ?
                 WHERE id = ?
                 """,
-                [status.value, datetime.now(), sample_id]
+                [status.value, datetime.now(), sample_id],
             )
             get_db().commit()
 
-    def _batch_update_sample_statuses(self, updates: Dict[str, str]):
+    def prepare_for_testing(self, sample_ids: list[str]):
+        """批量设置样本为'测试中'状态（同步，立即返回）"""
+        with get_db_cursor() as cursor:
+            now = datetime.now()
+            cursor.executemany(
+                """
+                UPDATE samples SET test_status = ?, tested_at = ? WHERE id = ?
+                """,
+                [("testing", now, sid) for sid in sample_ids],
+            )
+            get_db().commit()
+
+    def _batch_update_sample_statuses(self, updates: dict[str, str]):
         """批量更新样本测试状态（单事务）"""
         if not updates:
             return
@@ -260,11 +265,11 @@ class SampleTestService:
                 SET test_status = ?, tested_at = ?
                 WHERE id = ?
                 """,
-                [(status, now, sample_id) for sample_id, status in updates.items()]
+                [(status, now, sample_id) for sample_id, status in updates.items()],
             )
             get_db().commit()
 
-    async def _analyze_voucher_risk(self, voucher: Dict[str, Any]) -> Dict[str, Any]:
+    async def _analyze_voucher_risk(self, voucher: dict[str, Any]) -> dict[str, Any]:
         """
         分析凭证风险
 
@@ -279,13 +284,13 @@ class SampleTestService:
                 "risk_level": assessment.risk_level,
                 "confidence": assessment.confidence,
                 "risk_factors": assessment.risk_factors,
-                "analysis": assessment.explanation
+                "analysis": assessment.explanation,
             }
 
         except Exception as e:
             # 分析失败时，使用与 VoucherRiskAnalyzer 一致的降级处理
-            amount = voucher.get('amount', 0)
-            description = voucher.get('description', '')
+            amount = voucher.get("amount", 0)
+            description = voucher.get("description", "")
 
             risk_factors = []
             risk_score = 30  # 默认基础分
@@ -306,8 +311,8 @@ class SampleTestService:
                 risk_score += 10
 
             # 关联方检查
-            counterparty = voucher.get('counterparty', '')
-            if counterparty and any(kw in counterparty for kw in ['关联', '集团', '内部']):
+            counterparty = voucher.get("counterparty", "")
+            if counterparty and any(kw in counterparty for kw in ["关联", "集团", "内部"]):
                 risk_factors.append("关联方交易")
                 risk_score += 20
 
@@ -324,14 +329,12 @@ class SampleTestService:
                 "risk_level": risk_level,
                 "confidence": 0.5,
                 "risk_factors": risk_factors if risk_factors else ["基础风险评估"],
-                "analysis": f"AI分析失败，使用规则引擎评估: {str(e)[:50]}"
+                "analysis": f"AI分析失败，使用规则引擎评估: {str(e)[:50]}",
             }
 
     async def _analyze_evidence_chain(
-        self,
-        voucher: Dict[str, Any],
-        attachments: List[Dict[str, Any]]
-    ) -> Dict[str, Any]:
+        self, voucher: dict[str, Any], attachments: list[dict[str, Any]]
+    ) -> dict[str, Any]:
         """
         分析证据链
 
@@ -346,7 +349,7 @@ class SampleTestService:
             "anomalies": [],
             "completeness_score": 0,
             "attachment_analysis": [],
-            "cross_validation": {}
+            "cross_validation": {},
         }
 
         # 分析每个附件
@@ -387,7 +390,9 @@ class SampleTestService:
 
         # 使用LLM进行交叉验证
         if attachments:
-            cross_validation = await self._cross_validate_evidence(voucher, result["attachment_analysis"])
+            cross_validation = await self._cross_validate_evidence(
+                voucher, result["attachment_analysis"]
+            )
             result["cross_validation"] = cross_validation
             if cross_validation.get("discrepancies"):
                 result["anomalies"].extend(cross_validation["discrepancies"])
@@ -405,38 +410,38 @@ class SampleTestService:
         return result
 
     async def _analyze_single_attachment(
-        self,
-        voucher: Dict[str, Any],
-        attachment: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, voucher: dict[str, Any], attachment: dict[str, Any]
+    ) -> dict[str, Any]:
         """分析单个附件"""
-        file_name = attachment.get('file_name', '')
-        file_path = attachment.get('file_path', '')
-        recognition_result = attachment.get('recognition_result')
+        file_name = attachment.get("file_name", "")
+        file_path = attachment.get("file_path", "")
+        recognition_result = attachment.get("recognition_result")
 
         result = {
             "file_name": file_name,
             "doc_type": "unknown",
             "anomalies": [],
             "extracted_info": {},
-            "confidence": 0.5
+            "confidence": 0.5,
         }
 
         # 基于文件名识别文档类型
         file_lower = file_name.lower()
-        if '合同' in file_lower or 'contract' in file_lower:
+        if "合同" in file_lower or "contract" in file_lower:
             result["doc_type"] = "contract"
-        elif '发票' in file_lower or 'invoice' in file_lower or 'fa piao' in file_lower:
+        elif "发票" in file_lower or "invoice" in file_lower or "fa piao" in file_lower:
             result["doc_type"] = "invoice"
-        elif '回单' in file_lower or 'receipt' in file_lower or '银行' in file_lower:
+        elif "回单" in file_lower or "receipt" in file_lower or "银行" in file_lower:
             result["doc_type"] = "receipt"
-        elif '物流' in file_lower or '快递' in file_lower or '运单' in file_lower:
+        elif "物流" in file_lower or "快递" in file_lower or "运单" in file_lower:
             result["doc_type"] = "logistics"
 
         # 如果已有OCR识别结果，使用LLM分析
         if recognition_result:
             try:
-                analysis = await self._analyze_recognition_result(voucher, recognition_result, result["doc_type"])
+                analysis = await self._analyze_recognition_result(
+                    voucher, recognition_result, result["doc_type"]
+                )
                 result["extracted_info"] = analysis.get("extracted_info", {})
                 result["confidence"] = analysis.get("confidence", 0.7)
                 if analysis.get("anomalies"):
@@ -447,33 +452,34 @@ class SampleTestService:
                 result["anomalies"].append(f"附件分析异常: {str(e)}")
 
         # 如果是图片文件且有文件路径，尝试多模态识别
-        elif file_path and any(file_lower.endswith(ext) for ext in ['.jpg', '.jpeg', '.png', '.pdf']):
+        elif file_path and any(
+            file_lower.endswith(ext) for ext in [".jpg", ".jpeg", ".png", ".pdf"]
+        ):
             try:
-                multimodal_result = await self._multimodal_analyze_attachment(voucher, file_path, result["doc_type"])
+                multimodal_result = await self._multimodal_analyze_attachment(
+                    voucher, file_path, result["doc_type"]
+                )
                 if multimodal_result:
                     result["extracted_info"] = multimodal_result.get("extracted_info", {})
                     result["confidence"] = multimodal_result.get("confidence", 0.7)
                     if multimodal_result.get("anomalies"):
                         result["anomalies"].extend(multimodal_result["anomalies"])
-            except Exception as e:
+            except Exception:
                 # 多模态识别失败，降级为基本信息
                 result["anomalies"].append("无法识别附件内容")
 
         return result
 
     async def _analyze_recognition_result(
-        self,
-        voucher: Dict[str, Any],
-        recognition_result: str,
-        doc_type: str
-    ) -> Dict[str, Any]:
+        self, voucher: dict[str, Any], recognition_result: str, doc_type: str
+    ) -> dict[str, Any]:
         """使用LLM分析OCR识别结果"""
         prompt = f"""请分析以下文档识别结果，提取关键信息并检查是否存在异常。
 
 凭证信息：
-- 金额：{voucher.get('amount', 0):,.2f}元
-- 日期：{voucher.get('voucher_date', '未知')}
-- 摘要：{voucher.get('description', '无')}
+- 金额：{voucher.get("amount", 0):,.2f}元
+- 日期：{voucher.get("voucher_date", "未知")}
+- 摘要：{voucher.get("description", "无")}
 
 文档识别结果：
 {recognition_result[:2000]}
@@ -501,11 +507,16 @@ class SampleTestService:
 
         try:
             messages = [
-                ChatMessage(role="system", content="你是一位专业的审计文档分析专家，擅长从OCR结果中提取关键信息并识别异常。"),
-                ChatMessage(role="user", content=prompt)
+                ChatMessage(
+                    role="system",
+                    content="你是一位专业的审计文档分析专家，擅长从OCR结果中提取关键信息并识别异常。",
+                ),
+                ChatMessage(role="user", content=prompt),
             ]
 
-            response = await llm_service.chat(messages, temperature=0.2, max_tokens=1024)
+            response = await get_risk_analysis_service().chat(
+                messages, temperature=0.2, max_tokens=1024, purpose="risk_analysis"
+            )
             content = response.content.strip()
 
             if "```json" in content:
@@ -518,26 +529,23 @@ class SampleTestService:
             return {"extracted_info": {}, "confidence": 0.5, "anomalies": []}
 
     async def _multimodal_analyze_attachment(
-        self,
-        voucher: Dict[str, Any],
-        file_path: str,
-        doc_type: str
-    ) -> Optional[Dict[str, Any]]:
+        self, voucher: dict[str, Any], file_path: str, doc_type: str
+    ) -> dict[str, Any] | None:
         """使用多模态LLM分析附件图片"""
         # 读取图片并编码为base64
         try:
             if not os.path.exists(file_path):
                 return None
 
-            with open(file_path, 'rb') as f:
+            with open(file_path, "rb") as f:
                 image_data = f.read()
-            image_base64 = base64.b64encode(image_data).decode('utf-8')
+            image_base64 = base64.b64encode(image_data).decode("utf-8")
 
             prompt = f"""请分析这张文档图片，提取关键信息。
 
 凭证参考信息：
-- 金额：{voucher.get('amount', 0):,.2f}元
-- 日期：{voucher.get('voucher_date', '未知')}
+- 金额：{voucher.get("amount", 0):,.2f}元
+- 日期：{voucher.get("voucher_date", "未知")}
 
 请识别文档类型（合同/发票/银行回单/物流单等），提取关键信息，并检查是否有异常。
 
@@ -555,11 +563,16 @@ class SampleTestService:
 }}"""
 
             messages = [
-                ChatMessage(role="system", content="你是一位专业的审计文档识别专家，擅长识别和分析各类财务单据。"),
-                ChatMessage(role="user", content=prompt, images=[image_base64])
+                ChatMessage(
+                    role="system",
+                    content="你是一位专业的审计文档识别专家，擅长识别和分析各类财务单据。",
+                ),
+                ChatMessage(role="user", content=prompt, images=[image_base64]),
             ]
 
-            response = await llm_service.chat_with_images(messages, temperature=0.2, max_tokens=1024)
+            response = await get_recognition_service().chat_with_images(
+                messages, temperature=0.2, max_tokens=1024, purpose="recognition"
+            )
             content = response.content.strip()
 
             if "```json" in content:
@@ -569,14 +582,12 @@ class SampleTestService:
 
             return json.loads(content)
 
-        except Exception as e:
+        except Exception:
             return None
 
     async def _cross_validate_evidence(
-        self,
-        voucher: Dict[str, Any],
-        attachment_analyses: List[Dict[str, Any]]
-    ) -> Dict[str, Any]:
+        self, voucher: dict[str, Any], attachment_analyses: list[dict[str, Any]]
+    ) -> dict[str, Any]:
         """交叉验证证据链"""
         if not attachment_analyses:
             return {"is_consistent": False, "discrepancies": ["缺少支持性单据"]}
@@ -584,8 +595,8 @@ class SampleTestService:
         prompt = f"""请对以下凭证和附件进行交叉验证，检查信息一致性。
 
 凭证信息：
-- 金额：{voucher.get('amount', 0):,.2f}元
-- 摘要：{voucher.get('description', '无')}
+- 金额：{voucher.get("amount", 0):,.2f}元
+- 摘要：{voucher.get("description", "无")}
 
 附件分析结果：
 {json.dumps(attachment_analyses, ensure_ascii=False, indent=2)}
@@ -605,11 +616,16 @@ class SampleTestService:
 
         try:
             messages = [
-                ChatMessage(role="system", content="你是一位专业的审计证据链验证专家，擅长发现文档之间的不一致。"),
-                ChatMessage(role="user", content=prompt)
+                ChatMessage(
+                    role="system",
+                    content="你是一位专业的审计证据链验证专家，擅长发现文档之间的不一致。",
+                ),
+                ChatMessage(role="user", content=prompt),
             ]
 
-            response = await llm_service.chat(messages, temperature=0.2, max_tokens=1024)
+            response = await get_risk_analysis_service().chat(
+                messages, temperature=0.2, max_tokens=1024, purpose="risk_analysis"
+            )
             content = response.content.strip()
 
             if "```json" in content:
@@ -623,27 +639,24 @@ class SampleTestService:
             return {"is_consistent": True, "discrepancies": []}
 
     def _determine_conclusion(
-        self,
-        risk_assessment: Dict[str, Any],
-        evidence_result: Dict[str, Any]
+        self, risk_assessment: dict[str, Any], evidence_result: dict[str, Any]
     ) -> AIConclusion:
         """综合判定"""
-        risk_level = risk_assessment.get('risk_level', 'low')
-        confidence = risk_assessment.get('confidence', 0.5)
-        anomalies = evidence_result.get('anomalies', [])
-        completeness = evidence_result.get('completeness_score', 0)
+        risk_level = risk_assessment.get("risk_level", "low")
+        confidence = risk_assessment.get("confidence", 0.5)
+        anomalies = evidence_result.get("anomalies", [])
+        completeness = evidence_result.get("completeness_score", 0)
 
         # 高风险且有异常
-        if risk_level == "high" and confidence >= 0.7:
-            if anomalies:
-                return AIConclusion.ABNORMAL
+        if risk_level == "high" and confidence >= 0.7 and anomalies:
+            return AIConclusion.ABNORMAL
 
         # 证据链不完整
         if completeness < 40:
             return AIConclusion.UNCERTAIN
 
         # 没有发票
-        if not evidence_result.get('has_invoice'):
+        if not evidence_result.get("has_invoice"):
             return AIConclusion.UNCERTAIN
 
         # 低风险且证据完整
@@ -664,8 +677,8 @@ class SampleTestService:
         sample_id: str,
         voucher_id: str,
         conclusion: AIConclusion,
-        risk_assessment: Dict[str, Any],
-        evidence_result: Dict[str, Any]
+        risk_assessment: dict[str, Any],
+        evidence_result: dict[str, Any],
     ):
         """保存AI测试结果"""
         result_id = str(uuid.uuid4())
@@ -676,22 +689,25 @@ class SampleTestService:
                 """
                 INSERT INTO sample_ai_test_results
                 (id, sample_id, voucher_id, ai_conclusion, confidence, risk_level,
-                 risk_factors, anomaly_descriptions, evidence_analysis, needs_manual_review, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 risk_factors, anomaly_descriptions, evidence_analysis, needs_manual_review,
+                 risk_score, risk_analysis, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     result_id,
                     sample_id,
                     voucher_id,
                     conclusion.value,
-                    risk_assessment.get('confidence', 0.5),
-                    risk_assessment.get('risk_level'),
-                    json.dumps(risk_assessment.get('risk_factors', [])),
-                    json.dumps(evidence_result.get('anomalies', [])),
+                    risk_assessment.get("confidence", 0.5),
+                    risk_assessment.get("risk_level"),
+                    json.dumps(risk_assessment.get("risk_factors", [])),
+                    json.dumps(evidence_result.get("anomalies", [])),
                     json.dumps(evidence_result),
                     conclusion in [AIConclusion.ABNORMAL, AIConclusion.UNCERTAIN],
-                    now
-                ]
+                    risk_assessment.get("risk_score"),
+                    risk_assessment.get("analysis"),
+                    now,
+                ],
             )
 
             # 更新样本的AI测试结果
@@ -701,22 +717,27 @@ class SampleTestService:
                 SET ai_test_result = ?
                 WHERE id = ?
                 """,
-                [conclusion.value, sample_id]
+                [conclusion.value, sample_id],
             )
 
             get_db().commit()
 
     def _create_suspected_misstatement(
-        self,
-        sample_id: str,
-        project_id: str,
-        risk_assessment: Dict[str, Any]
+        self, sample_id: str, project_id: str, risk_assessment: dict[str, Any]
     ):
-        """创建疑似错报记录"""
-        misstatement_id = str(uuid.uuid4())
-        now = datetime.now()
-
+        """创建疑似错报记录（已存在则跳过，避免重复）"""
         with get_db_cursor() as cursor:
+            # 检查是否已有AI识别的错报记录，避免重复创建
+            cursor.execute(
+                "SELECT COUNT(*) FROM sample_misstatements "
+                "WHERE sample_id = ? AND identified_by = 'ai'",
+                [sample_id],
+            )
+            if cursor.fetchone()[0] > 0:
+                return
+
+            misstatement_id = str(uuid.uuid4())
+            now = datetime.now()
             cursor.execute(
                 """
                 INSERT INTO sample_misstatements
@@ -733,8 +754,8 @@ class SampleTestService:
                     "ai",
                     now,
                     False,
-                    now
-                ]
+                    now,
+                ],
             )
             get_db().commit()
 
@@ -749,7 +770,7 @@ class SampleTestService:
                 ORDER BY created_at DESC
                 LIMIT 1
                 """,
-                [project_id]
+                [project_id],
             )
             row = cursor.fetchone()
             if row:
@@ -760,7 +781,7 @@ class SampleTestService:
                     SET tested_count = COALESCE(tested_count, 0) + ?
                     WHERE id = ?
                     """,
-                    [tested_count, record_id]
+                    [tested_count, record_id],
                 )
                 get_db().commit()
 
@@ -773,7 +794,7 @@ class SampleTestService:
         original_amount: float,
         correct_amount: float,
         description: str,
-        evidence_path: str = None
+        evidence_path: str = None,
     ) -> str:
         """
         记录错报
@@ -805,19 +826,11 @@ class SampleTestService:
                     "manual",
                     now,
                     True,
-                    now
-                ]
+                    now,
+                ],
             )
 
-            # 更新样本的错报金额
-            cursor.execute(
-                """
-                UPDATE samples
-                SET misstatement_amount = COALESCE(misstatement_amount, 0) + ?
-                WHERE id = ?
-                """,
-                [misstatement_amount, sample_id]
-            )
+            get_db().commit()
 
             # 更新抽样记录的错报统计
             cursor.execute(
@@ -829,19 +842,50 @@ class SampleTestService:
                     SELECT record_id FROM samples WHERE id = ?
                 )
                 """,
-                [misstatement_amount, sample_id]
+                [misstatement_amount, sample_id],
             )
-
             get_db().commit()
 
         return misstatement_id
 
+    def delete_misstatement(self, misstatement_id: str) -> bool:
+        """删除错报记录"""
+        import os
+
+        from app.core.config import settings
+
+        with get_db_cursor() as cursor:
+            # 获取证据路径以清理文件
+            cursor.execute(
+                "SELECT evidence_path FROM sample_misstatements WHERE id = ?",
+                [misstatement_id],
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+
+            evidence_path = row[0]
+
+            # 删除记录
+            cursor.execute(
+                "DELETE FROM sample_misstatements WHERE id = ?",
+                [misstatement_id],
+            )
+            get_db().commit()
+
+        # 清理证据文件
+        if evidence_path:
+            try:
+                full_path = os.path.join(settings.ATTACHMENT_PATH, evidence_path)
+                if os.path.exists(full_path):
+                    os.remove(full_path)
+            except Exception:
+                pass
+
+        return True
+
     def manual_override(
-        self,
-        sample_id: str,
-        ai_result_id: str,
-        override_conclusion: str,
-        override_reason: str
+        self, sample_id: str, ai_result_id: str, override_conclusion: str, override_reason: str
     ):
         """
         人工修正AI判定
@@ -864,18 +908,22 @@ class SampleTestService:
                     reviewed_at = ?
                 WHERE id = ?
                 """,
-                [override_conclusion, override_reason, now, ai_result_id]
+                [override_conclusion, override_reason, now, ai_result_id],
             )
 
             # 更新样本状态
-            new_status = SampleTestStatus.COMPLETED if override_conclusion == "valid" else SampleTestStatus.EXCEPTION
+            new_status = (
+                SampleTestStatus.COMPLETED
+                if override_conclusion == "valid"
+                else SampleTestStatus.EXCEPTION
+            )
             cursor.execute(
                 """
                 UPDATE samples
                 SET ai_test_result = ?, test_status = ?
                 WHERE id = ?
                 """,
-                [override_conclusion, new_status.value, sample_id]
+                [override_conclusion, new_status.value, sample_id],
             )
 
             # 如果修正为正常，删除未确认的疑似错报
@@ -885,12 +933,12 @@ class SampleTestService:
                     DELETE FROM sample_misstatements
                     WHERE sample_id = ? AND identified_by = 'ai' AND is_confirmed = FALSE
                     """,
-                    [sample_id]
+                    [sample_id],
                 )
 
             get_db().commit()
 
-    def get_misstatements(self, project_id: str, sample_id: str = None) -> List[Dict[str, Any]]:
+    def get_misstatements(self, project_id: str, sample_id: str = None) -> list[dict[str, Any]]:
         """获取错报记录列表"""
         with get_db_cursor() as cursor:
             conditions = ["project_id = ?"]
@@ -906,10 +954,10 @@ class SampleTestService:
                        original_amount, correct_amount, description, severity,
                        identified_by, is_confirmed, created_at
                 FROM sample_misstatements
-                WHERE {' AND '.join(conditions)}
+                WHERE {" AND ".join(conditions)}
                 ORDER BY created_at DESC
                 """,
-                params
+                params,
             )
 
             return [
@@ -924,12 +972,12 @@ class SampleTestService:
                     "severity": row[7],
                     "identified_by": row[8],
                     "is_confirmed": bool(row[9]),
-                    "created_at": row[10]
+                    "created_at": row[10],
                 }
                 for row in cursor.fetchall()
             ]
 
-    def get_test_statistics(self, project_id: str, record_id: str = None) -> Dict[str, Any]:
+    def get_test_statistics(self, project_id: str, record_id: str = None) -> dict[str, Any]:
         """获取测试统计"""
         with get_db_cursor() as cursor:
             conditions = ["s.project_id = ?"]
@@ -944,10 +992,10 @@ class SampleTestService:
                 f"""
                 SELECT test_status, COUNT(*)
                 FROM samples s
-                WHERE {' AND '.join(conditions)}
+                WHERE {" AND ".join(conditions)}
                 GROUP BY test_status
                 """,
-                params
+                params,
             )
             status_stats = {row[0]: row[1] for row in cursor.fetchall()}
 
@@ -956,21 +1004,21 @@ class SampleTestService:
                 f"""
                 SELECT ai_test_result, COUNT(*)
                 FROM samples s
-                WHERE {' AND '.join(conditions)} AND ai_test_result IS NOT NULL
+                WHERE {" AND ".join(conditions)} AND ai_test_result IS NOT NULL
                 GROUP BY ai_test_result
                 """,
-                params
+                params,
             )
             result_stats = {row[0]: row[1] for row in cursor.fetchall()}
 
             # 错报统计
             cursor.execute(
-                f"""
+                """
                 SELECT COUNT(*), COALESCE(SUM(misstatement_amount), 0)
                 FROM sample_misstatements
                 WHERE project_id = ?
                 """,
-                [project_id]
+                [project_id],
             )
             row = cursor.fetchone()
             misstatement_count = row[0] or 0
@@ -981,9 +1029,9 @@ class SampleTestService:
                 f"""
                 SELECT COUNT(*)
                 FROM samples s
-                WHERE {' AND '.join(conditions)}
+                WHERE {" AND ".join(conditions)}
                 """,
-                params
+                params,
             )
             total_samples = cursor.fetchone()[0] or 0
 
@@ -993,7 +1041,7 @@ class SampleTestService:
                 "result_distribution": result_stats,
                 "misstatement_count": misstatement_count,
                 "total_misstatement_amount": total_misstatement_amount,
-                "pending_count": status_stats.get('pending', 0),
-                "completed_count": status_stats.get('completed', 0),
-                "exception_count": status_stats.get('exception', 0)
+                "pending_count": status_stats.get("pending", 0),
+                "completed_count": status_stats.get("completed", 0),
+                "exception_count": status_stats.get("exception", 0),
             }

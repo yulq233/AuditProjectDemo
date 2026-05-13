@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Query
 
 from app.core.database import get_db_cursor
+from app.services.audit_trail_service import AuditAction, AuditEvent, audit_trail
 from app.services.three_way_matching_service import ThreeWayMatcher
 
 router = APIRouter()
@@ -25,6 +26,22 @@ async def execute_matching(project_id: str):
     try:
         matcher = ThreeWayMatcher()
         results = matcher.match_from_database(project_id)
+
+        # 记录审计轨迹：匹配执行
+        audit_trail.record(
+            project_id=project_id,
+            event=AuditEvent(
+                action=AuditAction.MATCHING_PERFORMED,
+                target_type="matching",
+                target_id=project_id,
+                user_id="system",
+                user_name="系统",
+                reason="执行三单匹配",
+                method="系统自动匹配",
+                result=f"匹配完成，共{len(results)}条结果",
+                details={"total": len(results)},
+            ),
+        )
 
         return {
             "message": "匹配完成",

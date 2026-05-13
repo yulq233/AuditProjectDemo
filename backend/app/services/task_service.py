@@ -2,29 +2,32 @@
 任务分派与追踪服务
 将抽样样本分派给项目组成员，实时追踪抽凭进度
 """
+
 import json
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass, field
-from datetime import datetime, date
-from enum import Enum
 import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
 
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
 
 
-class TaskStatus(str, Enum):
+class TaskStatus(StrEnum):
     """任务状态"""
-    PENDING = "pending"            # 待分派
-    ASSIGNED = "assigned"          # 已分派
-    IN_PROGRESS = "in_progress"    # 进行中
-    REVIEW = "review"              # 待复核
-    COMPLETED = "completed"        # 已完成
-    BLOCKED = "blocked"            # 阻塞
-    OVERDUE = "overdue"            # 超时
+
+    PENDING = "pending"  # 待分派
+    ASSIGNED = "assigned"  # 已分派
+    IN_PROGRESS = "in_progress"  # 进行中
+    REVIEW = "review"  # 待复核
+    COMPLETED = "completed"  # 已完成
+    BLOCKED = "blocked"  # 阻塞
+    OVERDUE = "overdue"  # 超时
 
 
-class TaskPriority(str, Enum):
+class TaskPriority(StrEnum):
     """任务优先级"""
+
     HIGH = "high"
     MEDIUM = "medium"
     LOW = "low"
@@ -33,28 +36,30 @@ class TaskPriority(str, Enum):
 @dataclass
 class AuditTask:
     """审计任务"""
+
     id: str
     project_id: str
     title: str
     description: str
-    sample_ids: List[str]
+    sample_ids: list[str]
     assignee_id: str
     assignee_name: str
-    reviewer_id: Optional[str]
-    reviewer_name: Optional[str]
+    reviewer_id: str | None
+    reviewer_name: str | None
     status: TaskStatus
     priority: TaskPriority
-    deadline: Optional[datetime]
+    deadline: datetime | None
     progress: int
-    notes: List[Dict[str, Any]]
+    notes: list[dict[str, Any]]
     created_at: datetime
-    started_at: Optional[datetime]
-    completed_at: Optional[datetime]
+    started_at: datetime | None
+    completed_at: datetime | None
 
 
 @dataclass
 class TaskProgress:
     """任务进度"""
+
     project_id: str
     total_samples: int
     completed: int
@@ -68,10 +73,11 @@ class TaskProgress:
 @dataclass
 class TeamMember:
     """团队成员"""
+
     id: str
     name: str
     role: str
-    email: Optional[str]
+    email: str | None
 
 
 class TaskManager:
@@ -114,13 +120,13 @@ class TaskManager:
         project_id: str,
         title: str,
         description: str,
-        sample_ids: List[str],
+        sample_ids: list[str],
         assignee_id: str,
         assignee_name: str,
         priority: TaskPriority = TaskPriority.MEDIUM,
         deadline: datetime = None,
         reviewer_id: str = None,
-        reviewer_name: str = None
+        reviewer_name: str = None,
     ) -> AuditTask:
         """
         创建审计任务
@@ -147,13 +153,15 @@ class TaskManager:
             cursor.execute(
                 """
                 INSERT INTO audit_tasks
-                (id, project_id, sample_ids, assignee_id, assignee_name,
+                (id, project_id, title, description, sample_ids, assignee_id, assignee_name,
                  status, deadline, priority, progress, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     task_id,
                     project_id,
+                    title,
+                    description,
                     json.dumps(sample_ids),
                     assignee_id,
                     assignee_name,
@@ -161,8 +169,8 @@ class TaskManager:
                     deadline,
                     priority.value,
                     0,
-                    now
-                ]
+                    now,
+                ],
             )
             get_db().commit()
 
@@ -183,16 +191,16 @@ class TaskManager:
             notes=[],
             created_at=now,
             started_at=None,
-            completed_at=None
+            completed_at=None,
         )
 
     def assign_samples(
         self,
         project_id: str,
-        sample_ids: List[str],
+        sample_ids: list[str],
         assignee_id: str,
         assignee_name: str,
-        deadline: datetime = None
+        deadline: datetime = None,
     ) -> AuditTask:
         """
         分派样本给审计人员
@@ -217,16 +225,16 @@ class TaskManager:
             sample_ids=sample_ids,
             assignee_id=assignee_id,
             assignee_name=assignee_name,
-            deadline=deadline
+            deadline=deadline,
         )
 
     def auto_assign(
         self,
         project_id: str,
-        sample_ids: List[str],
-        team_members: List[TeamMember],
-        strategy: str = "balanced"
-    ) -> List[AuditTask]:
+        sample_ids: list[str],
+        team_members: list[TeamMember],
+        strategy: str = "balanced",
+    ) -> list[AuditTask]:
         """
         自动分派任务
 
@@ -257,7 +265,7 @@ class TaskManager:
                         project_id=project_id,
                         sample_ids=member_samples,
                         assignee_id=member.id,
-                        assignee_name=member.name
+                        assignee_name=member.name,
                     )
                     tasks.append(task)
 
@@ -266,7 +274,7 @@ class TaskManager:
         elif strategy == "round_robin":
             # 轮询分配
             member_samples = {m.id: [] for m in team_members}
-            member_names = {m.id: m.name for m in team_members}
+            {m.id: m.name for m in team_members}
 
             for i, sample_id in enumerate(sample_ids):
                 member = team_members[i % len(team_members)]
@@ -278,7 +286,7 @@ class TaskManager:
                         project_id=project_id,
                         sample_ids=member_samples[member.id],
                         assignee_id=member.id,
-                        assignee_name=member.name
+                        assignee_name=member.name,
                     )
                     tasks.append(task)
 
@@ -290,11 +298,8 @@ class TaskManager:
         return tasks
 
     def update_task_status(
-        self,
-        task_id: str,
-        status: TaskStatus,
-        progress: int = None
-    ) -> Optional[AuditTask]:
+        self, task_id: str, status: TaskStatus, progress: int = None
+    ) -> AuditTask | None:
         """
         更新任务状态
 
@@ -311,8 +316,10 @@ class TaskManager:
         with get_db_cursor() as cursor:
             # 获取当前任务
             cursor.execute(
-                "SELECT id, project_id, sample_ids, assignee_id, assignee_name, status FROM audit_tasks WHERE id = ?",
-                [task_id]
+                "SELECT id, project_id, sample_ids, "
+                "assignee_id, assignee_name, status "
+                "FROM audit_tasks WHERE id = ?",
+                [task_id],
             )
             row = cursor.fetchone()
             if not row:
@@ -338,21 +345,12 @@ class TaskManager:
 
             params.append(task_id)
 
-            cursor.execute(
-                f"UPDATE audit_tasks SET {', '.join(updates)} WHERE id = ?",
-                params
-            )
+            cursor.execute(f"UPDATE audit_tasks SET {', '.join(updates)} WHERE id = ?", params)
             get_db().commit()
 
         return self.get_task(task_id)
 
-    def add_task_note(
-        self,
-        task_id: str,
-        user_id: str,
-        user_name: str,
-        content: str
-    ):
+    def add_task_note(self, task_id: str, user_id: str, user_name: str, content: str):
         """
         添加任务备注
 
@@ -370,21 +368,21 @@ class TaskManager:
                 INSERT INTO task_notes (id, task_id, user_id, user_name, content)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                [note_id, task_id, user_id, user_name, content]
+                [note_id, task_id, user_id, user_name, content],
             )
             get_db().commit()
 
-    def get_task(self, task_id: str) -> Optional[AuditTask]:
+    def get_task(self, task_id: str) -> AuditTask | None:
         """获取任务详情"""
         with get_db_cursor() as cursor:
             cursor.execute(
                 """
-                SELECT id, project_id, sample_ids, assignee_id, assignee_name,
+                SELECT id, project_id, title, description, sample_ids, assignee_id, assignee_name,
                        status, deadline, priority, progress, created_at, started_at, completed_at
                 FROM audit_tasks
                 WHERE id = ?
                 """,
-                [task_id]
+                [task_id],
             )
             row = cursor.fetchone()
 
@@ -399,44 +397,36 @@ class TaskManager:
                 WHERE task_id = ?
                 ORDER BY created_at DESC
                 """,
-                [task_id]
+                [task_id],
             )
             notes = [
-                {
-                    "user_id": n[0],
-                    "user_name": n[1],
-                    "content": n[2],
-                    "created_at": str(n[3])
-                }
+                {"user_id": n[0], "user_name": n[1], "content": n[2], "created_at": str(n[3])}
                 for n in cursor.fetchall()
             ]
 
             return AuditTask(
                 id=row[0],
                 project_id=row[1],
-                title="",
-                description="",
-                sample_ids=json.loads(row[2]) if isinstance(row[2], str) else row[2],
-                assignee_id=row[3],
-                assignee_name=row[4],
+                title=row[2] or "",
+                description=row[3] or "",
+                sample_ids=json.loads(row[4]) if isinstance(row[4], str) else row[4],
+                assignee_id=row[5],
+                assignee_name=row[6],
                 reviewer_id=None,
                 reviewer_name=None,
-                status=TaskStatus(row[5]),
-                priority=TaskPriority(row[7]) if row[7] else TaskPriority.MEDIUM,
-                deadline=row[6],
-                progress=row[8] or 0,
+                status=TaskStatus(row[7]),
+                priority=TaskPriority(row[9]) if row[9] else TaskPriority.MEDIUM,
+                deadline=row[8],
+                progress=row[10] or 0,
                 notes=notes,
-                created_at=row[9],
+                created_at=row[11],
                 started_at=row[10],
-                completed_at=row[11]
+                completed_at=row[11],
             )
 
     def get_project_tasks(
-        self,
-        project_id: str,
-        status: TaskStatus = None,
-        assignee_id: str = None
-    ) -> List[AuditTask]:
+        self, project_id: str, status: TaskStatus = None, assignee_id: str = None
+    ) -> list[AuditTask]:
         """获取项目任务列表"""
         with get_db_cursor() as cursor:
             conditions = ["project_id = ?"]
@@ -454,7 +444,7 @@ class TaskManager:
 
             cursor.execute(
                 f"""
-                SELECT id, project_id, sample_ids, assignee_id, assignee_name,
+                SELECT id, project_id, title, description, sample_ids, assignee_id, assignee_name,
                        status, deadline, priority, progress, created_at, started_at, completed_at
                 FROM audit_tasks
                 WHERE {where_clause}
@@ -466,7 +456,7 @@ class TaskManager:
                     END,
                     deadline ASC
                 """,
-                params
+                params,
             )
             rows = cursor.fetchall()
 
@@ -474,21 +464,21 @@ class TaskManager:
                 AuditTask(
                     id=row[0],
                     project_id=row[1],
-                    title="",
-                    description="",
-                    sample_ids=json.loads(row[2]) if isinstance(row[2], str) else row[2],
-                    assignee_id=row[3],
-                    assignee_name=row[4],
+                    title=row[2] or "",
+                    description=row[3] or "",
+                    sample_ids=json.loads(row[4]) if isinstance(row[4], str) else row[4],
+                    assignee_id=row[5],
+                    assignee_name=row[6],
                     reviewer_id=None,
                     reviewer_name=None,
-                    status=TaskStatus(row[5]),
-                    priority=TaskPriority(row[7]) if row[7] else TaskPriority.MEDIUM,
-                    deadline=row[6],
-                    progress=row[8] or 0,
+                    status=TaskStatus(row[7]),
+                    priority=TaskPriority(row[9]) if row[9] else TaskPriority.MEDIUM,
+                    deadline=row[8],
+                    progress=row[10] or 0,
                     notes=[],
-                    created_at=row[9],
+                    created_at=row[11],
                     started_at=row[10],
-                    completed_at=row[11]
+                    completed_at=row[11],
                 )
                 for row in rows
             ]
@@ -504,15 +494,12 @@ class TaskManager:
                 WHERE project_id = ?
                 GROUP BY status
                 """,
-                [project_id]
+                [project_id],
             )
             status_counts = {row[0]: row[1] for row in cursor.fetchall()}
 
             # 统计样本总数
-            cursor.execute(
-                "SELECT COUNT(*) FROM samples WHERE project_id = ?",
-                [project_id]
-            )
+            cursor.execute("SELECT COUNT(*) FROM samples WHERE project_id = ?", [project_id])
             total_samples = cursor.fetchone()[0] or 0
 
             # 统计已完成样本数
@@ -522,7 +509,7 @@ class TaskManager:
                 FROM audit_tasks
                 WHERE project_id = ? AND status = 'completed'
                 """,
-                [project_id]
+                [project_id],
             )
             completed_samples = cursor.fetchone()[0] or 0
 
@@ -534,7 +521,7 @@ class TaskManager:
                   AND status NOT IN ('completed')
                   AND deadline < ?
                 """,
-                [project_id, datetime.now()]
+                [project_id, datetime.now()],
             )
             overdue = cursor.fetchone()[0] or 0
 
@@ -548,14 +535,10 @@ class TaskManager:
                 pending=status_counts.get("pending", 0) + status_counts.get("assigned", 0),
                 review=status_counts.get("review", 0),
                 overdue=overdue,
-                completion_rate=completion_rate
+                completion_rate=completion_rate,
             )
 
-    def get_user_tasks(
-        self,
-        user_id: str,
-        status: TaskStatus = None
-    ) -> List[AuditTask]:
+    def get_user_tasks(self, user_id: str, status: TaskStatus = None) -> list[AuditTask]:
         """获取用户的任务列表"""
         with get_db_cursor() as cursor:
             conditions = ["assignee_id = ?"]
@@ -569,13 +552,13 @@ class TaskManager:
 
             cursor.execute(
                 f"""
-                SELECT id, project_id, sample_ids, assignee_id, assignee_name,
+                SELECT id, project_id, title, description, sample_ids, assignee_id, assignee_name,
                        status, deadline, priority, progress, created_at, started_at, completed_at
                 FROM audit_tasks
                 WHERE {where_clause}
                 ORDER BY deadline ASC
                 """,
-                params
+                params,
             )
             rows = cursor.fetchall()
 
@@ -583,31 +566,27 @@ class TaskManager:
                 AuditTask(
                     id=row[0],
                     project_id=row[1],
-                    title="",
-                    description="",
-                    sample_ids=json.loads(row[2]) if isinstance(row[2], str) else row[2],
-                    assignee_id=row[3],
-                    assignee_name=row[4],
+                    title=row[2] or "",
+                    description=row[3] or "",
+                    sample_ids=json.loads(row[4]) if isinstance(row[4], str) else row[4],
+                    assignee_id=row[5],
+                    assignee_name=row[6],
                     reviewer_id=None,
                     reviewer_name=None,
-                    status=TaskStatus(row[5]),
-                    priority=TaskPriority(row[7]) if row[7] else TaskPriority.MEDIUM,
-                    deadline=row[6],
-                    progress=row[8] or 0,
+                    status=TaskStatus(row[7]),
+                    priority=TaskPriority(row[9]) if row[9] else TaskPriority.MEDIUM,
+                    deadline=row[8],
+                    progress=row[10] or 0,
                     notes=[],
-                    created_at=row[9],
-                    started_at=row[10],
-                    completed_at=row[11]
+                    created_at=row[11],
+                    started_at=row[12],
+                    completed_at=row[13],
                 )
                 for row in rows
             ]
 
     def add_team_member(
-        self,
-        project_id: str,
-        name: str,
-        role: str,
-        email: str = None
+        self, project_id: str, name: str, role: str, email: str = None
     ) -> TeamMember:
         """添加团队成员"""
         member_id = str(uuid.uuid4())
@@ -618,18 +597,13 @@ class TaskManager:
                 INSERT INTO team_members (id, project_id, name, role, email)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                [member_id, project_id, name, role, email]
+                [member_id, project_id, name, role, email],
             )
             get_db().commit()
 
-        return TeamMember(
-            id=member_id,
-            name=name,
-            role=role,
-            email=email
-        )
+        return TeamMember(id=member_id, name=name, role=role, email=email)
 
-    def get_team_members(self, project_id: str) -> List[TeamMember]:
+    def get_team_members(self, project_id: str) -> list[TeamMember]:
         """获取项目团队成员"""
         with get_db_cursor() as cursor:
             cursor.execute(
@@ -638,26 +612,15 @@ class TaskManager:
                 FROM team_members
                 WHERE project_id = ?
                 """,
-                [project_id]
+                [project_id],
             )
             rows = cursor.fetchall()
 
-            return [
-                TeamMember(
-                    id=row[0],
-                    name=row[1],
-                    role=row[2],
-                    email=row[3]
-                )
-                for row in rows
-            ]
+            return [TeamMember(id=row[0], name=row[1], role=row[2], email=row[3]) for row in rows]
 
     def reassign_task(
-        self,
-        task_id: str,
-        new_assignee_id: str,
-        new_assignee_name: str
-    ) -> Optional[AuditTask]:
+        self, task_id: str, new_assignee_id: str, new_assignee_name: str
+    ) -> AuditTask | None:
         """重新分派任务"""
         with get_db_cursor() as cursor:
             cursor.execute(
@@ -666,7 +629,7 @@ class TaskManager:
                 SET assignee_id = ?, assignee_name = ?
                 WHERE id = ?
                 """,
-                [new_assignee_id, new_assignee_name, task_id]
+                [new_assignee_id, new_assignee_name, task_id],
             )
             get_db().commit()
 
@@ -681,7 +644,7 @@ class TaskManager:
             cursor.execute("DELETE FROM audit_tasks WHERE id = ?", [task_id])
             get_db().commit()
 
-    def check_overdue_tasks(self, project_id: str) -> List[AuditTask]:
+    def check_overdue_tasks(self, project_id: str) -> list[AuditTask]:
         """检查超时任务"""
         now = datetime.now()
 
@@ -695,7 +658,7 @@ class TaskManager:
                   AND status NOT IN ('completed')
                   AND deadline < ?
                 """,
-                [project_id, now]
+                [project_id, now],
             )
             rows = cursor.fetchall()
 
@@ -704,28 +667,30 @@ class TaskManager:
                 # 更新状态为超时
                 cursor.execute(
                     "UPDATE audit_tasks SET status = ? WHERE id = ?",
-                    [TaskStatus.OVERDUE.value, row[0]]
+                    [TaskStatus.OVERDUE.value, row[0]],
                 )
 
-                tasks.append(AuditTask(
-                    id=row[0],
-                    project_id=row[1],
-                    title="",
-                    description="",
-                    sample_ids=json.loads(row[2]) if isinstance(row[2], str) else row[2],
-                    assignee_id=row[3],
-                    assignee_name=row[4],
-                    reviewer_id=None,
-                    reviewer_name=None,
-                    status=TaskStatus.OVERDUE,
-                    priority=TaskPriority(row[7]) if row[7] else TaskPriority.MEDIUM,
-                    deadline=row[6],
-                    progress=row[8] or 0,
-                    notes=[],
-                    created_at=row[9],
-                    started_at=row[10],
-                    completed_at=row[11]
-                ))
+                tasks.append(
+                    AuditTask(
+                        id=row[0],
+                        project_id=row[1],
+                        title="",
+                        description="",
+                        sample_ids=json.loads(row[2]) if isinstance(row[2], str) else row[2],
+                        assignee_id=row[3],
+                        assignee_name=row[4],
+                        reviewer_id=None,
+                        reviewer_name=None,
+                        status=TaskStatus.OVERDUE,
+                        priority=TaskPriority(row[7]) if row[7] else TaskPriority.MEDIUM,
+                        deadline=row[6],
+                        progress=row[8] or 0,
+                        notes=[],
+                        created_at=row[9],
+                        started_at=row[10],
+                        completed_at=row[11],
+                    )
+                )
 
             get_db().commit()
 

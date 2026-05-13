@@ -359,3 +359,29 @@ async def get_risk_profiles(project_id: str):
         )
         for p in profiles
     ]
+
+
+@router.get("/dashboard/stats")
+async def get_dashboard_stats():
+    """获取工作台统计概览"""
+    from app.core.database import get_db_cursor
+
+    with get_db_cursor() as cursor:
+        cursor.execute("SELECT COUNT(*) FROM projects")
+        project_count = cursor.fetchone()[0] or 0
+        cursor.execute("SELECT COUNT(*) FROM vouchers")
+        voucher_count = cursor.fetchone()[0] or 0
+        cursor.execute("SELECT COUNT(DISTINCT voucher_id) FROM samples")
+        sample_count = cursor.fetchone()[0] or 0
+        cursor.execute(
+            "SELECT COUNT(*) FROM compliance_alerts "
+            "WHERE is_resolved = FALSE OR is_resolved IS NULL"
+        )
+        alert_count = cursor.fetchone()[0] or 0
+
+    return {
+        "project_count": project_count,
+        "voucher_count": voucher_count,
+        "sample_count": sample_count,
+        "alert_count": alert_count,
+    }

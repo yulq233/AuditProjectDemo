@@ -455,6 +455,7 @@ const loadRules = async () => {
     rules.value = await samplingApi.getRules(projectId.value)
   } catch (error) {
     console.error(error)
+    ElMessage.error('加载抽样规则失败')
   }
 }
 
@@ -472,6 +473,7 @@ const loadProjects = async () => {
     }
   } catch (error) {
     console.error(error)
+    ElMessage.error('加载项目列表失败')
   }
 }
 
@@ -505,10 +507,11 @@ const executeSampling = async () => {
       sample_size: ruleForm.rule_config.sample_size
     })
 
-    ElMessage.success('抽样执行成功')
+    ElMessage.success('抽样已提交，AI风险分析将在后台执行')
     router.push('/sampling/results')
   } catch (error) {
     console.error(error)
+    ElMessage.error('执行抽样失败: ' + (error.response?.data?.detail || error.message))
   } finally {
     executing.value = false
   }
@@ -518,10 +521,11 @@ const useRule = async (rule) => {
   executing.value = true
   try {
     await samplingApi.execute(projectId.value, { rule_id: rule.id })
-    ElMessage.success('抽样执行成功')
+    ElMessage.success('抽样已提交，AI风险分析将在后台执行')
     router.push('/sampling/results')
   } catch (error) {
     console.error(error)
+    ElMessage.error('执行抽样失败: ' + (error.response?.data?.detail || error.message))
   } finally {
     executing.value = false
   }
@@ -609,23 +613,16 @@ const aiSampling = async () => {
 
   aiExecuting.value = true
   try {
-    ElMessage.info('AI正在分析凭证，请耐心等待...')
     await aiApi.intelligentSample({
       project_id: projectId.value,
       sample_size: aiForm.sample_size,
       focus_areas: aiForm.focus_areas.length > 0 ? aiForm.focus_areas : null
     })
-    ElMessage.success('AI智能抽样完成')
+    ElMessage.success('AI智能抽样已提交，风险分析将在后台执行')
     router.push('/sampling/results')
   } catch (error) {
     console.error(error)
-    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-      ElMessage.error('AI分析超时，请减少样本数量或稍后重试')
-    } else if (error.response?.status === 500) {
-      ElMessage.error('AI服务异常，请检查模型配置')
-    } else if (!error.response) {
-      ElMessage.error('网络连接失败，请检查服务是否正常运行')
-    }
+    ElMessage.error('AI智能抽样失败: ' + (error.response?.data?.detail || error.message))
   } finally {
     aiExecuting.value = false
   }

@@ -3,6 +3,7 @@
 提供凭证级别的风险分析、标签生成、批量操作等功能
 """
 
+import hashlib
 import json
 import logging
 import uuid
@@ -11,14 +12,43 @@ from datetime import datetime
 from typing import Any
 
 from app.core.database import get_db, get_db_cursor
-from app.services.risk_profile_service import (
+
+
+def _simplify_tag_name(raw: str, max_len: int = 15) -> str:
+    """简化风险标签名：截断过长文本，保留核心关键词"""
+    import re
+
+    if not raw:
+        return ""
+    name = raw.strip().replace("·", "").rstrip(".。,，;；:：")
+    if len(name) <= max_len:
+        return name
+    name = re.split(r"[，,。；;：:]", name)[0].strip()
+    if len(name) <= max_len:
+        return name
+    return name[:max_len] + "…"
+
+
+def _simplify_risk_tags_inplace(tags: list) -> list:
+    """对risk_tags列表做原地简化，返回简化后的列表"""
+    if not tags:
+        return tags
+    for tag in tags:
+        if isinstance(tag, dict):
+            name = _simplify_tag_name(tag.get("tag_name", tag.get("name", "")))
+            tag["tag_name"] = name
+            tag["name"] = name
+    return tags
+
+
+logger = logging.getLogger(__name__)
+
+from app.services.risk_profile_service import (  # noqa: E402
     ATTENTION_SUBJECTS,
     HIGH_RISK_SUBJECTS,
     STANDARD_RISK_TAGS,
     VoucherRiskTag,
 )
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -45,6 +75,16 @@ class VoucherRiskService:
 
     def __init__(self):
         self.risk_tags = STANDARD_RISK_TAGS
+
+    def _compute_data_hash(self, voucher: dict[str, Any]) -> str:
+        """计算凭证关键字段的 SHA256 指纹，用于检测数据变更"""
+        key = (
+            f"{voucher.get('amount', 0)}|"
+            f"{voucher.get('subject_code', '')}|"
+            f"{voucher.get('description', '')}|"
+            f"{voucher.get('counterparty', '')}"
+        )
+        return hashlib.sha256(key.encode()).hexdigest()
 
     def analyze_voucher(
         self,
@@ -157,6 +197,146 @@ class VoucherRiskService:
             ai_risk_explanation=ai_risk_explanation,
             ai_audit_attention=ai_audit_attention,
         )
+
+    async def get_or_analyze_vouchers(
+        self,
+        project_id: str,
+        voucher_ids: list[str],
+        force_refresh: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """
+        统一风险数据入口：优先读缓存，缺失/过期/数据变更的才调 AI
+
+        Args:
+            project_id: 项目ID
+            voucher_ids: 凭证ID列表
+            force_refresh: 是否强制刷新（跳过缓存）
+
+        Returns:
+            dict，key=voucher_id，value 包含
+            risk_score/risk_level/risk_factors/risk_tags/explanation
+        """
+        from app.core.config import settings
+
+        ttl_days = getattr(settings, "RISK_CACHE_TTL_DAYS", 7)
+        now = datetime.now()
+        cache_hit_ids = set()
+        pending_ids = set()
+        cached_results = {}
+
+        with get_db_cursor() as cursor:
+            # 查询 vouchers 表中的风险缓存
+            placeholders = ",".join(["?" for _ in voucher_ids])
+            cursor.execute(
+                f"""SELECT id, voucher_no, amount, subject_code, description, counterparty,
+                   risk_score, risk_level, risk_tags, ai_analysis,
+                   risk_analyzed_at, risk_data_hash
+                FROM vouchers WHERE id IN ({placeholders})""",
+                voucher_ids,
+            )
+            rows = {row[0]: row for row in cursor.fetchall()}
+
+        for vid in voucher_ids:
+            row = rows.get(vid)
+            if force_refresh or not row:
+                pending_ids.add(vid)
+                continue
+
+            risk_analyzed_at = row[10]
+            risk_data_hash = row[11]
+            risk_score = row[6]
+            risk_level = row[7]
+
+            # 缓存失效条件：无分析时间 或 无风险分数 或 超过TTL
+            if not risk_analyzed_at or risk_score is None:
+                pending_ids.add(vid)
+                continue
+
+            if isinstance(risk_analyzed_at, str):
+                risk_analyzed_at = datetime.fromisoformat(risk_analyzed_at)
+            if (now - risk_analyzed_at).days >= ttl_days:
+                pending_ids.add(vid)
+                continue
+
+            # 数据变更检测：计算当前指纹，与存储的指纹比对
+            voucher_data = {
+                "amount": row[2],
+                "subject_code": row[3],
+                "description": row[4],
+                "counterparty": row[5],
+            }
+            current_hash = self._compute_data_hash(voucher_data)
+            if current_hash != risk_data_hash:
+                pending_ids.add(vid)
+                continue
+
+            # 缓存有效
+            cache_hit_ids.add(vid)
+            risk_tags_data = json.loads(row[8]) if isinstance(row[8], str) else row[8] or []
+            _simplify_risk_tags_inplace(risk_tags_data)
+            ai_analysis = json.loads(row[9]) if isinstance(row[9], str) else row[9] or {}
+            risk_factors = []
+            for tag in risk_tags_data:
+                name = (
+                    tag.get("name", tag.get("tag_name", "")) if isinstance(tag, dict) else str(tag)
+                )
+                if name:
+                    risk_factors.append(_simplify_tag_name(name))
+            if ai_analysis:
+                explanation = ai_analysis.get("explanation", "")
+                if explanation:
+                    risk_factors.append(f"AI分析: {explanation}")
+                audit_attention = ai_analysis.get("audit_attention", [])
+                for attention in audit_attention:
+                    if attention:
+                        risk_factors.append(f"AI建议: {attention}")
+
+            cached_results[vid] = {
+                "risk_score": float(risk_score) if risk_score else 0,
+                "risk_level": risk_level or "medium",
+                "risk_tags": risk_tags_data,
+                "risk_factors": risk_factors,
+                "explanation": "",
+                "from_cache": True,
+            }
+
+        logger.info(
+            f"[风险缓存] {len(cache_hit_ids)}/{len(voucher_ids)} 凭证命中缓存, "
+            f"{len(pending_ids)} 凭证需要AI分析"
+        )
+
+        # 对缓存未命中的凭证调 AI 分析
+        new_results = {}
+        if pending_ids:
+            results_list = await self.batch_analyze_vouchers(
+                project_id=project_id,
+                filters={"voucher_ids": list(pending_ids)},
+                use_ai=True,
+                save_results=True,
+            )
+            for r in results_list:
+                new_results[r.voucher_id] = {
+                    "risk_score": r.risk_score,
+                    "risk_level": r.risk_level,
+                    "risk_tags": [
+                        {
+                            "code": t.tag_code,
+                            "name": _simplify_tag_name(t.tag_name),
+                            "tag_name": _simplify_tag_name(t.tag_name),
+                            "category": t.tag_category,
+                            "severity": t.severity,
+                        }
+                        for t in r.risk_tags
+                    ],
+                    "risk_factors": [_simplify_tag_name(f) for f in r.risk_factors],
+                    "explanation": r.explanation,
+                    "from_cache": False,
+                }
+
+        # 合并缓存 + 新分析结果
+        all_results = dict(cached_results)
+        all_results.update(new_results)
+        return all_results
 
     async def batch_analyze_vouchers(
         self,
@@ -276,10 +456,53 @@ class VoucherRiskService:
                         sql += f" AND id IN ({placeholders})"
                         params.extend(voucher_ids)
                 if filters.get("risk_level"):
-                    logger.warning(
-                        "get_transaction_list: risk_level filter (%s) not yet supported, skipping",
-                        filters["risk_level"],
-                    )
+                    risk_level = filters["risk_level"]
+                    severity_map = {
+                        "high_risk": "high",
+                        "高风险": "high",
+                        "medium_risk": "medium",
+                        "中风险": "medium",
+                        "low_risk": "low",
+                        "低风险": "low",
+                        "high": "high",
+                        "medium": "medium",
+                        "low": "low",
+                    }
+                    severity = severity_map.get(risk_level)
+                    if severity:
+                        sql = """
+                            SELECT DISTINCT v.id, v.voucher_no, v.voucher_date, v.amount,
+                                   v.subject_code, v.subject_name, v.description, v.counterparty
+                            FROM vouchers v
+                            JOIN voucher_risk_tags t ON t.voucher_id = v.id
+                            WHERE v.project_id = ? AND t.severity = ?
+                        """
+                        # 重新构建参数：需要保留project_id和severity，再加上其他filters
+                        params = [project_id, severity]
+                        # 重新应用除risk_level外的其他过滤器
+                        if filters.get("voucher_ids"):
+                            voucher_ids = filters["voucher_ids"]
+                            if voucher_ids:
+                                placeholders = ",".join(["?" for _ in voucher_ids])
+                                sql += f" AND v.id IN ({placeholders})"
+                                params.extend(voucher_ids)
+                        if filters.get("min_amount"):
+                            sql += " AND v.amount >= ?"
+                            params.append(filters["min_amount"])
+                        if filters.get("max_amount"):
+                            sql += " AND v.amount <= ?"
+                            params.append(filters["max_amount"])
+                        if filters.get("start_date"):
+                            sql += " AND v.voucher_date >= ?"
+                            params.append(filters["start_date"])
+                        if filters.get("end_date"):
+                            sql += " AND v.voucher_date <= ?"
+                            params.append(filters["end_date"])
+                    else:
+                        logger.warning(
+                            "get_transaction_list: unknown risk_level value (%s), skipping filter",
+                            risk_level,
+                        )
                 if filters.get("min_amount"):
                     sql += " AND amount >= ?"
                     params.append(filters["min_amount"])
@@ -433,7 +656,8 @@ class VoucherRiskService:
         """生成风险解释"""
         level_text = {"high": "高风险", "medium": "中风险", "low": "低风险"}
 
-        explanation = f"凭证{voucher_no}风险评分{risk_score:.0f}分，属于{level_text.get(risk_level, '未知')}凭证。"
+        level = level_text.get(risk_level, "未知")
+        explanation = f"凭证{voucher_no}风险评分{risk_score:.0f}分，属于{level}凭证。"
 
         if risk_factors:
             explanation += f"主要风险点：{'；'.join(risk_factors[:4])}。"
@@ -448,13 +672,37 @@ class VoucherRiskService:
         return explanation
 
     def _save_voucher_risks(self, project_id: str, results: list[VoucherRiskResult]):
-        """保存凭证风险分析结果（批量写入）"""
+        """保存凭证风险分析结果（批量写入，仅覆盖本次涉及的凭证）"""
         if not results:
             return
 
+        now = datetime.now()
+
         with get_db_cursor() as cursor:
-            # 先删除该项目所有旧的凭证风险标签记录
-            cursor.execute("DELETE FROM voucher_risk_tags WHERE project_id = ?", [project_id])
+            # 只删除本次涉及的凭证的旧标签，不影响其他凭证
+            voucher_ids = [r.voucher_id for r in results]
+            placeholders = ",".join(["?" for _ in voucher_ids])
+
+            # 查询凭证数据用于计算数据指纹
+            cursor.execute(
+                f"""SELECT id, amount, subject_code, description, counterparty
+                FROM vouchers WHERE id IN ({placeholders})""",
+                voucher_ids,
+            )
+            voucher_rows = {
+                row[0]: {
+                    "amount": row[1],
+                    "subject_code": row[2] or "",
+                    "description": row[3] or "",
+                    "counterparty": row[4] or "",
+                }
+                for row in cursor.fetchall()
+            }
+
+            cursor.execute(
+                f"DELETE FROM voucher_risk_tags WHERE voucher_id IN ({placeholders})",
+                voucher_ids,
+            )
 
             # 批量构建UPDATE参数
             update_params = []
@@ -478,12 +726,17 @@ class VoucherRiskService:
                 if r.ai_audit_attention:
                     ai_analysis["audit_attention"] = r.ai_audit_attention
 
+                vdata = voucher_rows.get(r.voucher_id, {})
+                data_hash = self._compute_data_hash(vdata)
+
                 update_params.append(
                     [
                         r.risk_score,
                         r.risk_level,
                         risk_tags_json,
                         json.dumps(ai_analysis, ensure_ascii=False) if ai_analysis else None,
+                        now,
+                        data_hash,
                         r.voucher_id,
                     ]
                 )
@@ -491,7 +744,8 @@ class VoucherRiskService:
             cursor.executemany(
                 """
                 UPDATE vouchers
-                SET risk_score = ?, risk_level = ?, risk_tags = ?, ai_analysis = ?
+                SET risk_score = ?, risk_level = ?, risk_tags = ?, ai_analysis = ?,
+                    risk_analyzed_at = ?, risk_data_hash = ?
                 WHERE id = ?
                 """,
                 update_params,
@@ -518,7 +772,8 @@ class VoucherRiskService:
                 cursor.executemany(
                     """
                     INSERT INTO voucher_risk_tags
-                    (id, project_id, voucher_id, tag_code, tag_name, tag_category, severity, details)
+                    (id, project_id, voucher_id,
+                     tag_code, tag_name, tag_category, severity, details)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     tag_params,
@@ -571,7 +826,9 @@ class VoucherRiskService:
 
             items = []
             for row in rows:
-                risk_tags = json.loads(row[10]) if isinstance(row[10], str) else row[10] or []
+                risk_tags = _simplify_risk_tags_inplace(
+                    json.loads(row[10]) if isinstance(row[10], str) else row[10] or []
+                )
                 items.append(
                     {
                         "id": row[0],
@@ -645,7 +902,9 @@ class VoucherRiskService:
 
             items = []
             for row in rows:
-                risk_tags = json.loads(row[10]) if isinstance(row[10], str) else row[10] or []
+                risk_tags = _simplify_risk_tags_inplace(
+                    json.loads(row[10]) if isinstance(row[10], str) else row[10] or []
+                )
                 items.append(
                     {
                         "id": row[0],
@@ -728,7 +987,8 @@ class VoucherRiskService:
             )
             cursor.execute(
                 """
-                INSERT INTO sampling_rules (id, project_id, name, rule_type, rule_config, is_active, created_at)
+                INSERT INTO sampling_rules
+                (id, project_id, name, rule_type, rule_config, is_active, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 [rule_id, project_id, "风险画像抽样", "risk_profile", rule_config, True, now],
@@ -771,7 +1031,8 @@ class VoucherRiskService:
                     cursor.execute(
                         """
                         INSERT INTO samples
-                        (id, project_id, record_id, rule_id, voucher_id, risk_score, risk_level, reason, sampled_at)
+                        (id, project_id, record_id, rule_id,
+                         voucher_id, risk_score, risk_level, reason, sampled_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         [
@@ -862,11 +1123,18 @@ class VoucherRiskService:
                 risk_tags = json.loads(row[10]) if isinstance(row[10], str) else row[10] or []
                 ai_analysis = json.loads(row[11]) if isinstance(row[11], str) else row[11] or {}
 
+                # 简化风险标签
+                for tag in risk_tags:
+                    if isinstance(tag, dict):
+                        name = _simplify_tag_name(tag.get("tag_name", tag.get("name", "")))
+                        tag["tag_name"] = name
+                        tag["name"] = name
+
                 # 构建风险因素说明
                 risk_factors = []
                 for tag in risk_tags:
                     if isinstance(tag, dict):
-                        risk_factors.append(tag.get("name", ""))
+                        risk_factors.append(_simplify_tag_name(tag.get("name", "")))
 
                 # 添加AI分析的风险因素
                 if ai_analysis:

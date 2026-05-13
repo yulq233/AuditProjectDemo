@@ -2,28 +2,30 @@
 三单匹配服务
 自动将采购发票、采购订单与入库单的关键信息进行核对，标记差异
 """
+
 import json
-from typing import List, Dict, Any, Optional, Tuple
-from dataclasses import dataclass, field
-from datetime import datetime, date
 import uuid
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from enum import StrEnum
+from typing import Any
 
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
 from app.schemas.enums import MatchStatus
-from app.utils.common import format_amount, generate_id
-from enum import Enum
 
 
-class DocumentType(str, Enum):
+class DocumentType(StrEnum):
     """单据类型"""
-    INVOICE = "invoice"          # 发票
+
+    INVOICE = "invoice"  # 发票
     PURCHASE_ORDER = "purchase_order"  # 采购订单
-    RECEIPT = "receipt"          # 入库单
+    RECEIPT = "receipt"  # 入库单
 
 
 @dataclass
 class MatchDifference:
     """差异项"""
+
     field: str
     invoice_value: Any
     order_value: Any
@@ -34,36 +36,38 @@ class MatchDifference:
 @dataclass
 class MatchResult:
     """匹配结果"""
+
     id: str
     project_id: str
     invoice_id: str
     invoice_no: str
-    order_id: Optional[str]
-    order_no: Optional[str]
-    receipt_id: Optional[str]
-    receipt_no: Optional[str]
+    order_id: str | None
+    order_no: str | None
+    receipt_id: str | None
+    receipt_no: str | None
     match_status: MatchStatus
     match_score: float
     amount_difference: float
     quantity_difference: int
     date_difference: int  # 天数
-    differences: List[MatchDifference]
-    suggestions: List[str]
+    differences: list[MatchDifference]
+    suggestions: list[str]
     matched_at: datetime
 
 
 @dataclass
 class DocumentInfo:
     """单据信息"""
+
     id: str
     document_no: str
     document_type: DocumentType
-    date: Optional[date]
+    date: date | None
     amount: float
     quantity: int = 0
     supplier: str = ""
     product_name: str = ""
-    raw_data: Dict[str, Any] = field(default_factory=dict)
+    raw_data: dict[str, Any] = field(default_factory=dict)
 
 
 class ThreeWayMatcher:
@@ -71,16 +75,16 @@ class ThreeWayMatcher:
 
     def __init__(self):
         self.amount_tolerance = 0.01  # 金额容差（1%）
-        self.date_tolerance = 30       # 日期容差（30天）
-        self.quantity_tolerance = 0    # 数量容差
+        self.date_tolerance = 30  # 日期容差（30天）
+        self.quantity_tolerance = 0  # 数量容差
 
     def match(
         self,
         project_id: str,
-        invoices: List[DocumentInfo],
-        orders: List[DocumentInfo],
-        receipts: List[DocumentInfo]
-    ) -> List[MatchResult]:
+        invoices: list[DocumentInfo],
+        orders: list[DocumentInfo],
+        receipts: list[DocumentInfo],
+    ) -> list[MatchResult]:
         """
         执行三单匹配
 
@@ -96,9 +100,7 @@ class ThreeWayMatcher:
         results = []
 
         for invoice in invoices:
-            result = self._match_single_invoice(
-                project_id, invoice, orders, receipts
-            )
+            result = self._match_single_invoice(project_id, invoice, orders, receipts)
             results.append(result)
 
             # 保存结果
@@ -107,10 +109,8 @@ class ThreeWayMatcher:
         return results
 
     def match_from_database(
-        self,
-        project_id: str,
-        invoice_ids: List[str] = None
-    ) -> List[MatchResult]:
+        self, project_id: str, invoice_ids: list[str] = None
+    ) -> list[MatchResult]:
         """
         从数据库获取数据并执行匹配
 
@@ -130,8 +130,8 @@ class ThreeWayMatcher:
         self,
         project_id: str,
         invoice: DocumentInfo,
-        orders: List[DocumentInfo],
-        receipts: List[DocumentInfo]
+        orders: list[DocumentInfo],
+        receipts: list[DocumentInfo],
     ) -> MatchResult:
         """匹配单个发票"""
         # 查找匹配的订单
@@ -173,14 +173,12 @@ class ThreeWayMatcher:
             date_difference=date_diff,
             differences=differences,
             suggestions=suggestions,
-            matched_at=datetime.now()
+            matched_at=datetime.now(),
         )
 
     def _find_matching_order(
-        self,
-        invoice: DocumentInfo,
-        orders: List[DocumentInfo]
-    ) -> Optional[DocumentInfo]:
+        self, invoice: DocumentInfo, orders: list[DocumentInfo]
+    ) -> DocumentInfo | None:
         """查找匹配的采购订单"""
         candidates = []
 
@@ -200,9 +198,9 @@ class ThreeWayMatcher:
     def _find_matching_receipt(
         self,
         invoice: DocumentInfo,
-        receipts: List[DocumentInfo],
-        matched_order: Optional[DocumentInfo]
-    ) -> Optional[DocumentInfo]:
+        receipts: list[DocumentInfo],
+        matched_order: DocumentInfo | None,
+    ) -> DocumentInfo | None:
         """查找匹配的入库单"""
         candidates = []
 
@@ -218,11 +216,7 @@ class ThreeWayMatcher:
 
         return None
 
-    def _calculate_order_match_score(
-        self,
-        invoice: DocumentInfo,
-        order: DocumentInfo
-    ) -> float:
+    def _calculate_order_match_score(self, invoice: DocumentInfo, order: DocumentInfo) -> float:
         """计算发票与订单的匹配分数"""
         score = 0.0
 
@@ -256,16 +250,16 @@ class ThreeWayMatcher:
         if invoice.product_name and order.product_name:
             if invoice.product_name == order.product_name:
                 score += 0.1
-            elif invoice.product_name in order.product_name or order.product_name in invoice.product_name:
+            elif (
+                invoice.product_name in order.product_name
+                or order.product_name in invoice.product_name
+            ):
                 score += 0.05
 
         return score
 
     def _calculate_receipt_match_score(
-        self,
-        invoice: DocumentInfo,
-        receipt: DocumentInfo,
-        matched_order: Optional[DocumentInfo]
+        self, invoice: DocumentInfo, receipt: DocumentInfo, matched_order: DocumentInfo | None
     ) -> float:
         """计算发票与入库单的匹配分数"""
         score = 0.0
@@ -282,7 +276,9 @@ class ThreeWayMatcher:
             if invoice.amount == receipt.amount:
                 score += 0.35
             else:
-                diff_ratio = abs(invoice.amount - receipt.amount) / max(invoice.amount, receipt.amount)
+                diff_ratio = abs(invoice.amount - receipt.amount) / max(
+                    invoice.amount, receipt.amount
+                )
                 if diff_ratio <= self.amount_tolerance:
                     score += 0.3
                 elif diff_ratio <= 0.05:
@@ -303,11 +299,8 @@ class ThreeWayMatcher:
         return score
 
     def _calculate_differences(
-        self,
-        invoice: DocumentInfo,
-        order: Optional[DocumentInfo],
-        receipt: Optional[DocumentInfo]
-    ) -> List[MatchDifference]:
+        self, invoice: DocumentInfo, order: DocumentInfo | None, receipt: DocumentInfo | None
+    ) -> list[MatchDifference]:
         """计算差异"""
         differences = []
 
@@ -316,22 +309,34 @@ class ThreeWayMatcher:
             order_amount = order.amount if order else None
             receipt_amount = receipt.amount if receipt else None
 
-            if order and order_amount and abs(invoice.amount - order_amount) > invoice.amount * 0.01:
-                differences.append(MatchDifference(
-                    field="金额",
-                    invoice_value=invoice.amount,
-                    order_value=order_amount,
-                    receipt_value=receipt_amount,
-                    difference_description=f"发票金额{invoice.amount:,.2f}与订单金额{order_amount:,.2f}不一致"
-                ))
-            elif receipt and receipt_amount and abs(invoice.amount - receipt_amount) > invoice.amount * 0.01:
-                differences.append(MatchDifference(
-                    field="金额",
-                    invoice_value=invoice.amount,
-                    order_value=order_amount,
-                    receipt_value=receipt_amount,
-                    difference_description=f"发票金额{invoice.amount:,.2f}与入库单金额{receipt_amount:,.2f}不一致"
-                ))
+            if (
+                order
+                and order_amount
+                and abs(invoice.amount - order_amount) > invoice.amount * 0.01
+            ):
+                differences.append(
+                    MatchDifference(
+                        field="金额",
+                        invoice_value=invoice.amount,
+                        order_value=order_amount,
+                        receipt_value=receipt_amount,
+                        difference_description=f"发票金额{invoice.amount:,.2f}与订单金额{order_amount:,.2f}不一致",
+                    )
+                )
+            elif (
+                receipt
+                and receipt_amount
+                and abs(invoice.amount - receipt_amount) > invoice.amount * 0.01
+            ):
+                differences.append(
+                    MatchDifference(
+                        field="金额",
+                        invoice_value=invoice.amount,
+                        order_value=order_amount,
+                        receipt_value=receipt_amount,
+                        difference_description=f"发票金额{invoice.amount:,.2f}与入库单金额{receipt_amount:,.2f}不一致",
+                    )
+                )
 
         # 日期差异
         if invoice.date:
@@ -341,13 +346,15 @@ class ThreeWayMatcher:
             if order and order_date:
                 days_diff = abs((invoice.date - order_date).days)
                 if days_diff > self.date_tolerance:
-                    differences.append(MatchDifference(
-                        field="日期",
-                        invoice_value=str(invoice.date),
-                        order_value=str(order_date),
-                        receipt_value=str(receipt_date) if receipt_date else None,
-                        difference_description=f"发票日期与订单日期相差{days_diff}天"
-                    ))
+                    differences.append(
+                        MatchDifference(
+                            field="日期",
+                            invoice_value=str(invoice.date),
+                            order_value=str(order_date),
+                            receipt_value=str(receipt_date) if receipt_date else None,
+                            difference_description=f"发票日期与订单日期相差{days_diff}天",
+                        )
+                    )
 
         # 供应商差异
         if invoice.supplier:
@@ -355,23 +362,25 @@ class ThreeWayMatcher:
             receipt_supplier = receipt.supplier if receipt else None
 
             if order and order_supplier and invoice.supplier != order_supplier:
-                differences.append(MatchDifference(
-                    field="供应商",
-                    invoice_value=invoice.supplier,
-                    order_value=order_supplier,
-                    receipt_value=receipt_supplier,
-                    difference_description=f"发票供应商{invoice.supplier}与订单供应商{order_supplier}不一致"
-                ))
+                differences.append(
+                    MatchDifference(
+                        field="供应商",
+                        invoice_value=invoice.supplier,
+                        order_value=order_supplier,
+                        receipt_value=receipt_supplier,
+                        difference_description=f"发票供应商{invoice.supplier}与订单供应商{order_supplier}不一致",
+                    )
+                )
 
         return differences
 
     def _determine_match_status(
         self,
         invoice: DocumentInfo,
-        order: Optional[DocumentInfo],
-        receipt: Optional[DocumentInfo],
-        differences: List[MatchDifference]
-    ) -> Tuple[MatchStatus, float]:
+        order: DocumentInfo | None,
+        receipt: DocumentInfo | None,
+        differences: list[MatchDifference],
+    ) -> tuple[MatchStatus, float]:
         """确定匹配状态"""
         if order and receipt:
             if not differences:
@@ -388,10 +397,7 @@ class ThreeWayMatcher:
             return MatchStatus.NOT_MATCHED, 0.0
 
     def _calculate_amount_difference(
-        self,
-        invoice: DocumentInfo,
-        order: Optional[DocumentInfo],
-        receipt: Optional[DocumentInfo]
+        self, invoice: DocumentInfo, order: DocumentInfo | None, receipt: DocumentInfo | None
     ) -> float:
         """计算金额差异"""
         if receipt and receipt.amount and invoice.amount:
@@ -401,10 +407,7 @@ class ThreeWayMatcher:
         return 0.0
 
     def _calculate_date_difference(
-        self,
-        invoice: DocumentInfo,
-        order: Optional[DocumentInfo],
-        receipt: Optional[DocumentInfo]
+        self, invoice: DocumentInfo, order: DocumentInfo | None, receipt: DocumentInfo | None
     ) -> int:
         """计算日期差异（天数）"""
         if receipt and receipt.date and invoice.date:
@@ -414,10 +417,8 @@ class ThreeWayMatcher:
         return 0
 
     def _generate_suggestions(
-        self,
-        match_status: MatchStatus,
-        differences: List[MatchDifference]
-    ) -> List[str]:
+        self, match_status: MatchStatus, differences: list[MatchDifference]
+    ) -> list[str]:
         """生成处理建议"""
         suggestions = []
 
@@ -443,10 +444,8 @@ class ThreeWayMatcher:
         return suggestions
 
     def _load_documents_from_db(
-        self,
-        project_id: str,
-        invoice_ids: List[str] = None
-    ) -> Tuple[List[DocumentInfo], List[DocumentInfo], List[DocumentInfo]]:
+        self, project_id: str, invoice_ids: list[str] = None
+    ) -> tuple[list[DocumentInfo], list[DocumentInfo], list[DocumentInfo]]:
         """从数据库加载单据"""
         invoices = []
         orders = []
@@ -462,7 +461,7 @@ class ThreeWayMatcher:
                     FROM vouchers
                     WHERE project_id = ? AND id IN ({placeholders})
                     """,
-                    [project_id] + invoice_ids
+                    [project_id] + invoice_ids,
                 )
             else:
                 # 默认查询金额较大的凭证作为发票
@@ -474,20 +473,22 @@ class ThreeWayMatcher:
                     ORDER BY amount DESC
                     LIMIT 50
                     """,
-                    [project_id]
+                    [project_id],
                 )
 
             for row in cursor.fetchall():
-                invoices.append(DocumentInfo(
-                    id=row[0],
-                    document_no=row[1],
-                    document_type=DocumentType.INVOICE,
-                    date=row[2],
-                    amount=float(row[3]) if row[3] else 0,
-                    supplier=row[4] or "",
-                    product_name="",
-                    raw_data={"description": row[5]}
-                ))
+                invoices.append(
+                    DocumentInfo(
+                        id=row[0],
+                        document_no=row[1],
+                        document_type=DocumentType.INVOICE,
+                        date=row[2],
+                        amount=float(row[3]) if row[3] else 0,
+                        supplier=row[4] or "",
+                        product_name="",
+                        raw_data={"description": row[5]},
+                    )
+                )
 
             # 查询入库单（假设通过counterparty字段区分）
             cursor.execute(
@@ -497,20 +498,49 @@ class ThreeWayMatcher:
                 WHERE project_id = ?
                   AND (description LIKE '%入库%' OR description LIKE '%收货%')
                 """,
-                [project_id]
+                [project_id],
             )
 
             for row in cursor.fetchall():
-                receipts.append(DocumentInfo(
-                    id=row[0],
-                    document_no=row[1],
-                    document_type=DocumentType.RECEIPT,
-                    date=row[2],
-                    amount=float(row[3]) if row[3] else 0,
-                    supplier=row[4] or "",
-                    product_name="",
-                    raw_data={"description": row[5]}
-                ))
+                receipts.append(
+                    DocumentInfo(
+                        id=row[0],
+                        document_no=row[1],
+                        document_type=DocumentType.RECEIPT,
+                        date=row[2],
+                        amount=float(row[3]) if row[3] else 0,
+                        supplier=row[4] or "",
+                        product_name="",
+                        raw_data={"description": row[5]},
+                    )
+                )
+
+            # 查询采购订单（通过描述关键词匹配：采购、订购、PO、合同）
+            cursor.execute(
+                """
+                SELECT id, voucher_no, voucher_date, amount, counterparty, description
+                FROM vouchers
+                WHERE project_id = ?
+                  AND (description LIKE '%采购%' OR description LIKE '%订购%'
+                       OR description LIKE '%PO%' OR description LIKE '%合同%'
+                       OR description LIKE '%下单%')
+                """,
+                [project_id],
+            )
+
+            for row in cursor.fetchall():
+                orders.append(
+                    DocumentInfo(
+                        id=row[0],
+                        document_no=row[1],
+                        document_type=DocumentType.PURCHASE_ORDER,
+                        date=row[2],
+                        amount=float(row[3]) if row[3] else 0,
+                        supplier=row[4] or "",
+                        product_name="",
+                        raw_data={"description": row[5]},
+                    )
+                )
 
         return invoices, orders, receipts
 
@@ -534,24 +564,26 @@ class ThreeWayMatcher:
                     result.match_status.value,
                     result.amount_difference,
                     result.date_difference,
-                    json.dumps([{
-                        "field": d.field,
-                        "invoice_value": d.invoice_value,
-                        "order_value": d.order_value,
-                        "receipt_value": d.receipt_value,
-                        "description": d.difference_description
-                    } for d in result.differences], ensure_ascii=False),
+                    json.dumps(
+                        [
+                            {
+                                "field": d.field,
+                                "invoice_value": d.invoice_value,
+                                "order_value": d.order_value,
+                                "receipt_value": d.receipt_value,
+                                "description": d.difference_description,
+                            }
+                            for d in result.differences
+                        ],
+                        ensure_ascii=False,
+                    ),
                     json.dumps(result.suggestions, ensure_ascii=False),
-                    result.matched_at
-                ]
+                    result.matched_at,
+                ],
             )
             get_db().commit()
 
-    def get_match_results(
-        self,
-        project_id: str,
-        status: MatchStatus = None
-    ) -> List[MatchResult]:
+    def get_match_results(self, project_id: str, status: MatchStatus = None) -> list[MatchResult]:
         """获取匹配结果"""
         with get_db_cursor() as cursor:
             # Use JOIN to avoid N+1 query for voucher_no
@@ -565,7 +597,7 @@ class ThreeWayMatcher:
                     LEFT JOIN vouchers v ON m.invoice_id = v.id
                     WHERE m.project_id = ? AND m.match_status = ?
                     """,
-                    [project_id, status.value]
+                    [project_id, status.value],
                 )
             else:
                 cursor.execute(
@@ -577,29 +609,31 @@ class ThreeWayMatcher:
                     LEFT JOIN vouchers v ON m.invoice_id = v.id
                     WHERE m.project_id = ?
                     """,
-                    [project_id]
+                    [project_id],
                 )
 
             results = []
             for row in cursor.fetchall():
-                results.append(MatchResult(
-                    id=row[0],
-                    project_id=row[1],
-                    invoice_id=row[2],
-                    invoice_no=row[11] or "",  # voucher_no from JOIN
-                    order_id=row[3],
-                    order_no="",
-                    receipt_id=row[4],
-                    receipt_no="",
-                    match_status=MatchStatus(row[5]),
-                    match_score=0.0,
-                    amount_difference=float(row[6]) if row[6] else 0,
-                    quantity_difference=0,
-                    date_difference=row[7] or 0,
-                    differences=[],
-                    suggestions=json.loads(row[9]) if isinstance(row[9], str) else row[9],
-                    matched_at=row[10]
-                ))
+                results.append(
+                    MatchResult(
+                        id=row[0],
+                        project_id=row[1],
+                        invoice_id=row[2],
+                        invoice_no=row[11] or "",  # voucher_no from JOIN
+                        order_id=row[3],
+                        order_no="",
+                        receipt_id=row[4],
+                        receipt_no="",
+                        match_status=MatchStatus(row[5]),
+                        match_score=0.0,
+                        amount_difference=float(row[6]) if row[6] else 0,
+                        quantity_difference=0,
+                        date_difference=row[7] or 0,
+                        differences=[],
+                        suggestions=json.loads(row[9]) if isinstance(row[9], str) else row[9],
+                        matched_at=row[10],
+                    )
+                )
 
             return results
 

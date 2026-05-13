@@ -45,12 +45,19 @@
 
       <el-form :inline="true" class="filter-form">
         <el-form-item label="操作类型">
-          <el-select v-model="filters.action" placeholder="全部" clearable style="width: 150px">
-            <el-option label="创建抽样" value="sample.created" />
-            <el-option label="复核样本" value="sample.reviewed" />
-            <el-option label="凭证上传" value="voucher.uploaded" />
-            <el-option label="规则执行" value="rule.executed" />
-            <el-option label="结果导出" value="result.exported" />
+          <el-select v-model="filters.action" placeholder="全部" clearable style="width: 160px">
+            <el-option-group
+              v-for="group in actionGroups"
+              :key="group.category"
+              :label="group.category"
+            >
+              <el-option
+                v-for="item in group.items"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-option-group>
           </el-select>
         </el-form-item>
         <el-form-item label="时间范围">
@@ -120,7 +127,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { formatDate } from '@/utils/formatters'
 import { auditTrailApi } from '@/api'
 
@@ -131,6 +138,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(50)
 const stats = ref(null)
+const actionTypes = ref([])
 
 const filters = reactive({
   action: '',
@@ -139,16 +147,29 @@ const filters = reactive({
 
 const projectId = ref(localStorage.getItem('currentProjectId') || '')
 
-const getActionLabel = (action) => {
-  const map = {
-    'sample.created': '创建抽样',
-    'sample.reviewed': '复核样本',
-    'voucher.uploaded': '凭证上传',
-    'rule.executed': '规则执行',
-    'result.exported': '结果导出',
-    'ai.analyzed': 'AI分析'
+// 将后端返回的动作列表按 category 分组
+const actionGroups = computed(() => {
+  const groups = {}
+  for (const item of actionTypes.value) {
+    if (!groups[item.category]) {
+      groups[item.category] = { category: item.category, items: [] }
+    }
+    groups[item.category].items.push(item)
   }
-  return map[action] || action
+  return Object.values(groups)
+})
+
+// 构建 label 映射表 action -> label
+const actionLabelMap = computed(() => {
+  const map = {}
+  for (const item of actionTypes.value) {
+    map[item.value] = item.label
+  }
+  return map
+})
+
+const getActionLabel = (action) => {
+  return actionLabelMap.value[action] || action
 }
 
 const formatDetails = (details) => {
@@ -160,7 +181,6 @@ const formatDetails = (details) => {
       return details
     }
   }
-  // 提取关键字段展示
   const parts = []
   if (details.rule_name) parts.push(`规则:${details.rule_name}`)
   if (details.voucher_id) parts.push(`凭证:${details.voucher_id}`)
@@ -170,6 +190,23 @@ const formatDetails = (details) => {
   if (details.alert_count !== undefined) parts.push(`预警:${details.alert_count}`)
   if (parts.length === 0) parts.push(JSON.stringify(details))
   return parts.join(' | ')
+}
+
+const loadActions = async () => {
+  try {
+    const res = await auditTrailApi.getActions()
+    actionTypes.value = res.items || []
+  } catch (e) {
+    console.error('加载操作类型失败', e)
+    // 加载失败时使用静态列表兜底
+    actionTypes.value = [
+      { value: 'sample.created', label: '样本创建', category: '抽样' },
+      { value: 'sample.reviewed', label: '样本复核', category: '抽样' },
+      { value: 'voucher.imported', label: '凭证导入', category: '凭证' },
+      { value: 'rule.executed', label: '规则执行', category: '规则' },
+      { value: 'ai.analyzed', label: 'AI分析', category: 'AI' },
+    ]
+  }
 }
 
 const loadTrail = async () => {
@@ -248,6 +285,7 @@ const handleExport = async () => {
 }
 
 onMounted(() => {
+  loadActions()
   loadTrail()
   loadStats()
 })

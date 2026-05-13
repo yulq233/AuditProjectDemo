@@ -16,6 +16,7 @@ from app.api import (
     auth,
     compliance,
     crawler,
+    cross_validation,
     files,
     matching,
     papers,
@@ -67,7 +68,8 @@ def load_ai_configs_from_db():
                     if config_data.get("base_url"):
                         settings.AI_RECOGNITION_BASE_URL = config_data.get("base_url")
                     logger.info(
-                        f"加载识别用途配置: provider={config_data.get('provider')}, model={config_data.get('model')}"
+                        f"加载识别用途配置: provider={config_data.get('provider')}, "
+                        f"model={config_data.get('model')}"
                     )
                 elif purpose == "risk_analysis":
                     settings.AI_RISK_ANALYSIS_PROVIDER = config_data.get("provider")
@@ -79,7 +81,8 @@ def load_ai_configs_from_db():
                     if config_data.get("base_url"):
                         settings.AI_RISK_ANALYSIS_BASE_URL = config_data.get("base_url")
                     logger.info(
-                        f"加载风险分析用途配置: provider={config_data.get('provider')}, model={config_data.get('model')}"
+                        f"加载风险分析用途配置: provider={config_data.get('provider')}, "
+                        f"model={config_data.get('model')}"
                     )
                 elif purpose == "general":
                     # 通用配置更新全局配置
@@ -95,7 +98,8 @@ def load_ai_configs_from_db():
                     if config_data.get("base_url"):
                         settings.AI_GENERAL_BASE_URL = config_data.get("base_url")
                     logger.info(
-                        f"加载通用配置: provider={config_data.get('provider')}, model={config_data.get('model')}"
+                        f"加载通用配置: provider={config_data.get('provider')}, "
+                        f"model={config_data.get('model')}"
                     )
 
             if rows:
@@ -189,7 +193,12 @@ async def auth_middleware(request: Request, call_next):
     """全局认证中间件：白名单路径跳过，其余验证JWT"""
     path = request.url.path.rstrip("/")
 
-    if path in AUTH_WHITELIST or path.startswith("/docs") or path.startswith("/redoc"):
+    if (
+        path in AUTH_WHITELIST
+        or path.startswith("/docs")
+        or path.startswith("/redoc")
+        or path.startswith("/api/files")
+    ):
         return await call_next(request)
 
     from app.core.auth import decode_token
@@ -229,6 +238,7 @@ app.include_router(crawler.router, prefix="/api/crawler", tags=["爬虫服务"])
 app.include_router(compliance.router, prefix="/api", tags=["合规检查"])
 app.include_router(risk.router, prefix="/api/projects/{project_id}/risk", tags=["风险画像"])
 app.include_router(matching.router, prefix="/api", tags=["三单匹配"])
+app.include_router(cross_validation.router, prefix="/api", tags=["交叉验证"])
 
 
 @app.get("/health", tags=["健康检查"])

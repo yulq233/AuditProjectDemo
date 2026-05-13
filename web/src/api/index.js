@@ -25,6 +25,11 @@ export const projectApi = {
   // 删除项目
   delete(id) {
     return request.delete(`/projects/${id}`)
+  },
+
+  // 获取工作台统计概览
+  getDashboardStats() {
+    return request.get('/projects/dashboard/stats')
   }
 }
 
@@ -152,6 +157,11 @@ export const samplingApi = {
     return request.post(`/projects/${projectId}/sampling/execute`, data)
   },
 
+  // 查询抽样执行状态（AI分析进度轮询）
+  getSamplingStatus(projectId, recordId) {
+    return request.get(`/projects/${projectId}/sampling-status/${recordId}`)
+  },
+
   // 获取抽样记录列表
   getRecords(projectId) {
     return request.get(`/projects/${projectId}/sampling-records`)
@@ -213,9 +223,16 @@ export const samplingApi = {
     return request.post(`/projects/${projectId}/sampling/systematic-execute`, data)
   },
 
-  // 执行样本测试
+  // 执行样本测试（异步，立即返回）
   executeTest(projectId, data) {
     return request.post(`/projects/${projectId}/samples/test`, data)
+  },
+
+  // 查询样本测试状态（轮询用）
+  getSampleTestStatus(projectId, recordId) {
+    return request.get(`/projects/${projectId}/sample-test-status`, {
+      params: { record_id: recordId }
+    })
   },
 
   // 获取样本详情
@@ -240,6 +257,11 @@ export const samplingApi = {
     return request.get(`/projects/${projectId}/misstatements`, {
       params: { sample_id: sampleId }
     })
+  },
+
+  // 删除错报记录
+  deleteMisstatement(projectId, misstatementId) {
+    return request.delete(`/projects/${projectId}/misstatements/${misstatementId}`)
   },
 
   // 上传错报证据
@@ -476,6 +498,11 @@ export const riskApi = {
   // 获取风险画像（兼容旧版本）
   get(projectId) {
     return request.get(`/projects/${projectId}/risk/subjects`)
+  },
+
+  // 清除风险分析缓存
+  clearRiskCache(projectId) {
+    return request.post(`/projects/${projectId}/risk/cache/clear`)
   }
 }
 
@@ -509,6 +536,11 @@ export const aiApi = {
   // 分析凭证
   analyze(data) {
     return request.post('/ai/analyze', data, { timeout: 300000 }) // 5分钟超时
+  },
+
+  // 查询总体风险分析状态（抽样向导第二步轮询）
+  getPopulationRiskStatus(projectId, analysisId) {
+    return request.get(`/ai/projects/${projectId}/population-risk-status/${analysisId}`)
   },
 
   // 智能抽样 - 需要较长超时时间
@@ -575,7 +607,7 @@ export const taskApi = {
 
   // 获取任务详情
   getDetail(projectId, taskId) {
-    return request.get(`/projects/${taskId}/tasks/${taskId}`)
+    return request.get(`/projects/${projectId}/tasks/${taskId}`)
   },
 
   // 创建任务
@@ -678,6 +710,11 @@ export const auditTrailApi = {
   // 导出轨迹
   export(projectId, params) {
     return request.get(`/projects/${projectId}/audit-trail/export`, { params })
+  },
+
+  // 获取动作类型列表
+  getActions() {
+    return request.get('/audit-actions')
   }
 }
 

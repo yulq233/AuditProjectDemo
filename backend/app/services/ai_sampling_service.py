@@ -11,11 +11,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
 from app.core.database import get_db, get_db_cursor
-from app.services.llm_service import ChatMessage, LLMService, llm_service
+from app.services.llm_service import ChatMessage, LLMService, get_risk_analysis_service
 from app.utils.common import extract_json_from_llm_response
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -58,7 +58,12 @@ class VoucherRiskAnalyzer:
     """凭证风险分析器"""
 
     def __init__(self, llm_svc: LLMService = None):
-        self.llm = llm_svc if llm_svc else llm_service
+        self._llm = llm_svc
+
+    @property
+    def llm(self) -> LLMService:
+        """动态获取LLM服务，确保使用最新配置"""
+        return self._llm if self._llm else get_risk_analysis_service()
 
     async def analyze_voucher(self, voucher: dict[str, Any]) -> RiskAssessment:
         """
@@ -84,14 +89,16 @@ class VoucherRiskAnalyzer:
 
         try:
             logger.debug(f"[单凭证分析] 开始分析凭证: {voucher_no}")
-            response = await self.llm.chat(messages, temperature=0.3)
+            response = await self.llm.chat(messages, temperature=0.3, purpose="risk_analysis")
 
             # 解析响应
             result = self._parse_risk_response(response.content, voucher_id)
 
             elapsed = time.time() - start_time
             logger.debug(
-                f"[单凭证分析] 完成: {voucher_no}, 风险={result.risk_level}, 分数={result.risk_score}, 耗时={elapsed:.2f}s"
+                f"[单凭证分析] 完成: {voucher_no}, "
+                f"风险={result.risk_level}, "
+                f"分数={result.risk_score}, 耗时={elapsed:.2f}s"
             )
 
             return result
@@ -150,7 +157,8 @@ class VoucherRiskAnalyzer:
                     voucher_no = batch[j].get("voucher_no", "未知")
                     if isinstance(result, Exception):
                         logger.error(
-                            f"[批量分析] 凭证 {voucher_no} 分析异常: {type(result).__name__}: {result}"
+                            f"[批量分析] 凭证 {voucher_no} 分析异常: "
+                            f"{type(result).__name__}: {result}"
                         )
                         fail_count += 1
                         # 为失败的凭证创建默认结果并添加到results
@@ -223,7 +231,9 @@ class VoucherRiskAnalyzer:
                     ChatMessage(role="user", content=prompt),
                 ]
 
-                response = await self.llm.chat(messages, temperature=0.3, max_tokens=2048)
+                response = await self.llm.chat(
+                    messages, temperature=0.3, max_tokens=2048, purpose="risk_analysis"
+                )
                 batch_results = self._parse_packed_risk_response(
                     response.content, batch, batch_indices
                 )
@@ -255,7 +265,8 @@ class VoucherRiskAnalyzer:
         elapsed = time.time() - start_time
         logger.info("[打包批量分析] ========== 完成 ==========")
         logger.info(
-            f"[打包批量分析] 总耗时: {elapsed:.2f}s, LLM调用: {(total_count + pack_size - 1) // pack_size}次"
+            f"[打包批量分析] 总耗时: {elapsed:.2f}s, "
+            f"LLM调用: {(total_count + pack_size - 1) // pack_size}次"
         )
 
         return [r for r in results if r is not None]
@@ -443,7 +454,8 @@ class VoucherRiskAnalyzer:
         "简短风险标签1（2-8字，如：大额交易、月末集中、摘要模糊）",
         "简短风险标签2（2-8字，如：敏感科目、关联方交易、金额异常）"
     ],
-    "explanation": "详细的风险分析说明（100-200字，说明识别到的主要风险点、可能存在的问题、需要关注的事项）",
+    "explanation": "详细的风险分析说明（100-200字，"
+        "说明识别到的主要风险点、可能存在的问题、需要关注的事项）",
     "audit_suggestions": ["审计建议1", "审计建议2"],
     "confidence": 0-1的置信度
 }
@@ -493,7 +505,9 @@ risk_factors中的每个标签应该：
 
             # 记录解析结果关键字段
             logger.debug(
-                f"[解析响应] 解析成功: risk_level={data.get('risk_level')}, risk_score={data.get('risk_score')}"
+                f"[解析响应] 解析成功: "
+                f"risk_level={data.get('risk_level')}, "
+                f"risk_score={data.get('risk_score')}"
             )
 
             # 清理 risk_level，移除多余标点
@@ -527,11 +541,28 @@ risk_factors中的每个标签应该：
             if not explanation or len(explanation) < 20:
                 # 如果解释太短，根据风险等级生成默认解释
                 if risk_level == "high":
-                    explanation = f"该凭证风险评分{risk_score}分，属于高风险凭证。主要风险点包括：{'；'.join(risk_factors[:3]) if risk_factors else '存在多项风险指标'}。建议重点审查，核实业务真实性和凭证完整性。"
+                    factors_text = (
+                        "；".join(risk_factors[:3]) if risk_factors else "存在多项风险指标"
+                    )
+                    explanation = (
+                        f"该凭证风险评分{risk_score}分，属于高风险凭证。"
+                        f"主要风险点包括：{factors_text}。"
+                        "建议重点审查，核实业务真实性和凭证完整性。"
+                    )
                 elif risk_level == "medium":
-                    explanation = f"该凭证风险评分{risk_score}分，属于中风险凭证。需关注的风险因素：{'；'.join(risk_factors[:3]) if risk_factors else '部分指标存在异常'}。建议进一步核实相关业务背景和凭证附件。"
+                    factors_text = (
+                        "；".join(risk_factors[:3]) if risk_factors else "部分指标存在异常"
+                    )
+                    explanation = (
+                        f"该凭证风险评分{risk_score}分，属于中风险凭证。"
+                        f"需关注的风险因素：{factors_text}。"
+                        "建议进一步核实相关业务背景和凭证附件。"
+                    )
                 else:
-                    explanation = f"该凭证风险评分{risk_score}分，属于低风险凭证。各项指标基本正常，可按常规程序进行审计抽查。"
+                    explanation = (
+                        f"该凭证风险评分{risk_score}分，属于低风险凭证。"
+                        "各项指标基本正常，可按常规程序进行审计抽查。"
+                    )
 
             return RiskAssessment(
                 voucher_id=voucher_id,
@@ -563,8 +594,59 @@ class IntelligentSampler:
     """智能抽样器"""
 
     def __init__(self, llm_svc: LLMService = None):
-        self.llm = llm_svc if llm_svc else llm_service
-        self.risk_analyzer = VoucherRiskAnalyzer(self.llm)
+        self._llm = llm_svc
+        self.risk_analyzer = VoucherRiskAnalyzer(llm_svc)
+
+    @property
+    def llm(self) -> LLMService:
+        """动态获取LLM服务，确保使用最新配置"""
+        return self._llm if self._llm else get_risk_analysis_service()
+
+    async def _analyze_with_full_pipeline(
+        self, project_id: str, vouchers: list[dict[str, Any]]
+    ) -> list[RiskAssessment]:
+        """使用完整voucher_risk_service管道（附件OCR + AI + 规则融合）"""
+        from app.services.voucher_risk_service import voucher_risk_service
+
+        voucher_ids = [v.get("id") for v in vouchers]
+        logger.info(f"[智能抽样] 使用完整AI管道分析 {len(voucher_ids)} 张凭证（含附件识别）")
+        results = await voucher_risk_service.batch_analyze_vouchers(
+            project_id=project_id,
+            filters={"voucher_ids": voucher_ids},
+            use_ai=True,
+            save_results=True,
+        )
+
+        result_map = {r.voucher_id: r for r in results}
+        assessments = []
+        for v in vouchers:
+            vr = result_map.get(v.get("id"))
+            if vr:
+                assessments.append(
+                    RiskAssessment(
+                        voucher_id=vr.voucher_id,
+                        risk_level=vr.risk_level,
+                        risk_score=vr.risk_score,
+                        risk_factors=vr.risk_factors,
+                        explanation=vr.explanation,
+                        confidence=0.8,
+                        audit_suggestions=vr.ai_audit_attention or [],
+                        analysis_status="success",
+                    )
+                )
+            else:
+                assessments.append(
+                    RiskAssessment(
+                        voucher_id=v.get("id", ""),
+                        risk_level="medium",
+                        risk_score=50.0,
+                        risk_factors=["未获取到分析结果"],
+                        explanation="分析服务未返回结果",
+                        confidence=0.0,
+                        analysis_status="fallback",
+                    )
+                )
+        return assessments
 
     async def recommend_samples(
         self, project_id: str, sample_size: int = 50, focus_areas: list[str] = None
@@ -592,8 +674,8 @@ class IntelligentSampler:
                 strategy_suggestion="项目中没有凭证数据",
             )
 
-        # 风险分析（使用打包批量分析，减少API调用）
-        risk_assessments = await self.risk_analyzer.batch_analyze_packed(vouchers)
+        # 风险分析（使用完整管道：附件OCR + AI + 规则融合）
+        risk_assessments = await self._analyze_with_full_pipeline(project_id, vouchers)
 
         # 生成推荐
         recommendations = self._generate_recommendations(
@@ -664,7 +746,7 @@ class IntelligentSampler:
         voucher_risks.sort(key=lambda x: x["risk"].risk_score, reverse=True)
 
         recommendations = []
-        for idx, item in enumerate(voucher_risks[: sample_size * 2]):  # 取2倍候选
+        for _idx, item in enumerate(voucher_risks[: sample_size * 2]):  # 取2倍候选
             v = item["voucher"]
             r = item["risk"]
 
@@ -841,7 +923,12 @@ class VoucherUnderstandingService:
     """凭证理解服务"""
 
     def __init__(self, llm_svc: LLMService = None):
-        self.llm = llm_svc if llm_svc else llm_service
+        self._llm = llm_svc
+
+    @property
+    def llm(self) -> LLMService:
+        """动态获取LLM服务，确保使用最新配置"""
+        return self._llm if self._llm else get_risk_analysis_service()
 
     async def understand_voucher(
         self, voucher: dict[str, Any], ocr_text: str = None
@@ -864,7 +951,7 @@ class VoucherUnderstandingService:
         ]
 
         try:
-            response = await self.llm.chat(messages, temperature=0.5)
+            response = await self.llm.chat(messages, temperature=0.5, purpose="risk_analysis")
 
             # 解析响应
             result = self._parse_understanding_response(response.content)

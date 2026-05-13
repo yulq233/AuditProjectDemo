@@ -1,13 +1,14 @@
 <template>
   <div class="layout-container">
     <!-- 侧边栏 -->
-    <div class="sidebar">
-      <div class="logo">
+    <div class="sidebar" :class="{ collapsed }">
+      <div class="logo" @click="collapsed = !collapsed">
         <el-icon class="logo-icon"><DocumentChecked /></el-icon>
-        <span>AI审计抽凭</span>
+        <span v-show="!collapsed" class="logo-text">AI审计抽凭</span>
       </div>
       <el-menu
         :default-active="activeMenu"
+        :collapse="collapsed"
         background-color="#304156"
         text-color="#bfcbd9"
         active-text-color="#409eff"
@@ -15,17 +16,17 @@
       >
         <el-menu-item index="/dashboard">
           <el-icon><HomeFilled /></el-icon>
-          <span>工作台</span>
+          <template #title>工作台</template>
         </el-menu-item>
 
         <el-menu-item index="/projects">
           <el-icon><Folder /></el-icon>
-          <span>项目管理</span>
+          <template #title>项目管理</template>
         </el-menu-item>
 
         <el-menu-item index="/vouchers">
           <el-icon><Document /></el-icon>
-          <span>凭证管理</span>
+          <template #title>凭证管理</template>
         </el-menu-item>
 
         <el-sub-menu index="/sampling">
@@ -38,41 +39,43 @@
           <el-menu-item index="/sampling/strategy">抽样策略</el-menu-item>
           <el-menu-item index="/sampling/execute">执行抽样</el-menu-item>
           <el-menu-item index="/sampling/results">抽样结果</el-menu-item>
+          <el-menu-item index="/sampling/test">样本测试</el-menu-item>
+          <el-menu-item index="/sampling/inference">统计推断</el-menu-item>
         </el-sub-menu>
 
         <el-menu-item index="/matching">
           <el-icon><Connection /></el-icon>
-          <span>三单匹配</span>
+          <template #title>三单匹配</template>
         </el-menu-item>
 
         <el-menu-item index="/compliance">
           <el-icon><Warning /></el-icon>
-          <span>合规检查</span>
+          <template #title>合规检查</template>
         </el-menu-item>
 
         <el-menu-item index="/tasks">
           <el-icon><List /></el-icon>
-          <span>任务管理</span>
+          <template #title>任务管理</template>
         </el-menu-item>
 
         <el-menu-item index="/papers">
           <el-icon><Notebook /></el-icon>
-          <span>工作底稿</span>
+          <template #title>工作底稿</template>
         </el-menu-item>
 
         <el-menu-item index="/audit-trail">
           <el-icon><Clock /></el-icon>
-          <span>审计轨迹</span>
+          <template #title>审计轨迹</template>
         </el-menu-item>
 
         <el-menu-item index="/ai">
           <el-icon><MagicStick /></el-icon>
-          <span>AI服务</span>
+          <template #title>AI服务</template>
         </el-menu-item>
 
         <el-menu-item index="/crawler">
           <el-icon><Download /></el-icon>
-          <span>数据爬取</span>
+          <template #title>数据爬取</template>
         </el-menu-item>
       </el-menu>
     </div>
@@ -116,16 +119,57 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
+import { riskApi } from '@/api'
 
 const route = useRoute()
 const router = useRouter()
 
+const collapsed = ref(false)
 const activeMenu = computed(() => route.path)
 const currentRoute = computed(() => route)
 const username = computed(() => localStorage.getItem('username') || '用户')
+
+const SESSION_KEY = 'risk_analysis_session_ts'
+const STALE_THRESHOLD_MS = 5 * 60 * 1000 // 5分钟无心跳视为新会话
+
+let heartbeatTimer = null
+
+function updateSessionTimestamp() {
+  localStorage.setItem(SESSION_KEY, String(Date.now()))
+}
+
+async function checkAndClearRiskCache() {
+  const lastTs = parseInt(localStorage.getItem(SESSION_KEY) || '0', 10)
+  const isStale = Date.now() - lastTs > STALE_THRESHOLD_MS
+  // 首次访问或浏览器关闭后重开
+  if (isStale) {
+    const projectId = localStorage.getItem('currentProjectId')
+    if (projectId) {
+      try {
+        await riskApi.clearRiskCache(projectId)
+        console.log('[RiskCache] 检测到新浏览器会话，已清除风险分析缓存')
+      } catch (e) {
+        console.warn('[RiskCache] 清除缓存失败:', e)
+      }
+    }
+  }
+  // 更新会话时间戳
+  updateSessionTimestamp()
+  // 启动心跳：每60秒更新一次，让同一浏览器其他标签页知道本会话仍活跃
+  heartbeatTimer = setInterval(updateSessionTimestamp, 60000)
+}
+
+onMounted(() => {
+  checkAndClearRiskCache()
+})
+
+onUnmounted(() => {
+  if (heartbeatTimer) clearInterval(heartbeatTimer)
+})
 
 const handleCommand = (command) => {
   switch (command) {
@@ -135,10 +179,10 @@ const handleCommand = (command) => {
       router.push('/login')
       break
     case 'profile':
-      // TODO: 跳转个人中心
+      ElMessage.info('个人中心功能开发中')
       break
     case 'settings':
-      // TODO: 跳转设置
+      ElMessage.info('设置功能开发中')
       break
   }
 }
@@ -157,6 +201,13 @@ const handleCommand = (command) => {
   background: #304156;
   height: 100%;
   overflow-y: auto;
+  transition: width 0.3s ease;
+  flex-shrink: 0;
+
+  &.collapsed {
+    width: 64px;
+    overflow-y: visible;
+  }
 
   .logo {
     height: 60px;
@@ -167,16 +218,44 @@ const handleCommand = (command) => {
     font-size: 16px;
     font-weight: bold;
     background: #263445;
+    cursor: pointer;
+    gap: 8px;
+    white-space: nowrap;
+    overflow: hidden;
 
     .logo-icon {
-      margin-right: 10px;
       font-size: 20px;
+      flex-shrink: 0;
+    }
+
+    .logo-text {
+      transition: opacity 0.2s;
     }
   }
 
   :deep(.el-menu) {
     border-right: none;
     background: transparent;
+  }
+
+  &.collapsed {
+    :deep(.el-menu) {
+      .el-menu-item,
+      .el-sub-menu__title {
+        padding: 0 !important;
+        justify-content: center !important;
+      }
+
+      .el-menu-item [class^=el-icon],
+      .el-sub-menu__title [class^=el-icon] {
+        margin-right: 0 !important;
+      }
+
+      .el-menu-tooltip__trigger {
+        padding: 0 !important;
+        justify-content: center !important;
+      }
+    }
   }
 }
 
@@ -185,6 +264,7 @@ const handleCommand = (command) => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  min-width: 0;
 }
 
 .header {

@@ -162,7 +162,7 @@
           style="margin-top: 10px"
         >
           <template #title>
-            将生成 {{ crawlForm.count }} 条模拟凭证数据
+            将爬取 {{ crawlForm.count }} 条企业公开数据
           </template>
         </el-alert>
       </el-form>
@@ -197,7 +197,7 @@ const loading = ref(false)
 const startDialogVisible = ref(false)
 const starting = ref(false)
 const crawlForm = ref({
-  platform: 'mock_platform',
+  platform: 'qichacha',
   year: '2024',
   count: 100
 })
@@ -247,7 +247,7 @@ const onProjectChange = (val) => {
 // 显示启动对话框
 const showStartDialog = () => {
   crawlForm.value = {
-    platform: 'mock_platform',
+    platform: 'qichacha',
     year: '2024',
     count: 100
   }

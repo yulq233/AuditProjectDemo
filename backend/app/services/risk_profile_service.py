@@ -10,7 +10,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from app.core.database import get_db, get_db_cursor
@@ -18,7 +18,7 @@ from app.core.database import get_db, get_db_cursor
 logger = logging.getLogger(__name__)
 
 
-class RiskLevel(str, Enum):
+class RiskLevel(StrEnum):
     """风险等级"""
 
     HIGH = "high"
@@ -383,7 +383,8 @@ class RiskProfileGenerator:
                     """
                     SELECT
                         SUM(CASE WHEN ABS(amount) >= 100000 THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN ABS(amount) >= 10000 AND ABS(amount) < 100000 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN ABS(amount) >= 10000
+                            AND ABS(amount) < 100000 THEN 1 ELSE 0 END),
                         SUM(CASE WHEN ABS(amount) < 10000 THEN 1 ELSE 0 END)
                     FROM vouchers
                     WHERE project_id = ? AND subject_code LIKE ?
@@ -401,8 +402,10 @@ class RiskProfileGenerator:
                 cursor.execute(
                     """
                     SELECT
-                        SUM(CASE WHEN strftime('%d', voucher_date) IN ('28','29','30','31') THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN strftime('%m', voucher_date) = '12' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN strftime('%d', voucher_date)
+                            IN ('28','29','30','31') THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN strftime('%m', voucher_date) = '12'
+                            THEN 1 ELSE 0 END),
                         SUM(CASE WHEN strftime('%w', voucher_date) IN ('0','6') THEN 1 ELSE 0 END)
                     FROM vouchers
                     WHERE project_id = ? AND subject_code LIKE ?
@@ -540,7 +543,7 @@ class RiskProfileGenerator:
             )
             row = cursor.fetchone()
 
-            min_amount = float(row[0]) if row[0] else 0
+            float(row[0]) if row[0] else 0
             max_amount = float(row[1]) if row[1] else 0
             avg_amount = float(row[2]) if row[2] else 0
 
@@ -753,11 +756,22 @@ class RiskProfileGenerator:
     ) -> str:
         """生成抽样建议"""
         if risk_level == RiskLevel.HIGH:
-            return f"该科目风险等级为【高】，风险评分{score:.1f}分。建议采用判断抽样，重点审查金额较大、时间异常的交易，抽样比例建议30%以上。"
+            return (
+                f"该科目风险等级为【高】，风险评分{score:.1f}分。"
+                "建议采用判断抽样，重点审查金额较大、时间异常的交易，"
+                "抽样比例建议30%以上。"
+            )
         elif risk_level == RiskLevel.MEDIUM:
-            return f"该科目风险等级为【中】，风险评分{score:.1f}分。建议采用分层抽样，按金额大小分层后分别抽样，抽样比例建议15%-30%。"
+            return (
+                f"该科目风险等级为【中】，风险评分{score:.1f}分。"
+                "建议采用分层抽样，按金额大小分层后分别抽样，"
+                "抽样比例建议15%-30%。"
+            )
         else:
-            return f"该科目风险等级为【低】，风险评分{score:.1f}分。建议采用随机抽样，抽样比例建议10%-15%。"
+            return (
+                f"该科目风险等级为【低】，风险评分{score:.1f}分。"
+                "建议采用随机抽样，抽样比例建议10%-15%。"
+            )
 
     def _get_subject_name(self, subject_code: str) -> str:
         """获取科目名称"""
@@ -1314,21 +1328,36 @@ class RiskProfileGenerator:
 
         return results
 
+    RELATED_PARTY_KEYWORDS = [
+        "关联",
+        "关联方",
+        "关联交易",
+        "股东",
+        "控股股东",
+        "实际控制人",
+        "子公司",
+        "母公司",
+        "兄弟公司",
+        "全资子公司",
+        "联营",
+        "合营",
+        "合资",
+        "同一控制",
+        "同一实控",
+        "董事",
+        "监事",
+        "高管",
+        "近亲属",
+        "参股",
+        "持股5%",
+        "一致行动",
+    ]
+
     def _check_related_party(self, counterparty: str) -> bool:
         """检查是否关联方"""
         if not counterparty:
             return False
-        related_keywords = [
-            "关联",
-            "股东",
-            "子公司",
-            "母公司",
-            "兄弟公司",
-            "联营",
-            "合营",
-            "同一控制",
-        ]
-        return any(kw in counterparty for kw in related_keywords)
+        return any(kw in counterparty for kw in self.RELATED_PARTY_KEYWORDS)
 
     def _check_new_customer(self, first_date) -> bool:
         """检查是否新客户"""
@@ -1466,7 +1495,11 @@ class RiskProfileGenerator:
         """
         with get_db_cursor() as cursor:
             if period_type == "quarterly":
-                period_expr = "strftime('%Y-Q', voucher_date || '-' || cast((cast(strftime('%m', voucher_date) as integer) - 1) / 3 + 1 as varchar))"
+                period_expr = (
+                    "strftime('%Y-Q', voucher_date || '-' "
+                    "|| cast((cast(strftime('%m', voucher_date) as integer) "
+                    "- 1) / 3 + 1 as varchar))"
+                )
             else:
                 period_expr = "strftime('%Y-%m', voucher_date)"
 
@@ -1489,16 +1522,13 @@ class RiskProfileGenerator:
 
         # 计算波动性
         avg_amount = sum(amounts) / len(amounts) if amounts else 1
-        for i, row in enumerate(rows):
+        for _i, row in enumerate(rows):
             period = row[0]
             amount = float(row[1]) if row[1] else 0
             count = row[2] or 0
 
             # 计算波动分数
-            if avg_amount > 0:
-                volatility = abs(amount - avg_amount) / avg_amount * 100
-            else:
-                volatility = 0
+            volatility = abs(amount - avg_amount) / avg_amount * 100 if avg_amount > 0 else 0
             volatility_score = min(volatility, 100)
 
             # 计算期末集中度
@@ -1877,9 +1907,12 @@ class RiskProfileGenerator:
             rec.append(
                 f"低风险凭证{layers['low']['count']}笔，建议抽取{layers['low']['sample_size']}笔（5%）"
             )
-        rec.append(
-            f"合计抽样{layers['high']['sample_size'] + layers['medium']['sample_size'] + layers['low']['sample_size']}笔"
+        total_sample = (
+            layers["high"]["sample_size"]
+            + layers["medium"]["sample_size"]
+            + layers["low"]["sample_size"]
         )
+        rec.append(f"合计抽样{total_sample}笔")
         return "；".join(rec)
 
 

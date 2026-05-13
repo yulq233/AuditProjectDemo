@@ -353,6 +353,7 @@ const loadProjects = async () => {
     }
   } catch (error) {
     console.error(error)
+    ElMessage.error('加载项目列表失败')
   }
 }
 
@@ -366,6 +367,7 @@ const loadPopulationStats = async () => {
     subjects.value = res.subjects || []
   } catch (error) {
     console.error(error)
+    ElMessage.error('加载总体统计失败')
   }
 }
 

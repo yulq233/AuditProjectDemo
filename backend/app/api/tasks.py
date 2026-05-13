@@ -1,6 +1,7 @@
 """
 任务管理API
 """
+
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -8,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.core.auth import get_current_user
 from app.core.database import get_db_cursor
+from app.services.audit_trail_service import AuditAction, AuditEvent, audit_trail
 from app.services.task_service import TaskPriority, TaskStatus, task_manager
 
 router = APIRouter()
@@ -15,8 +17,10 @@ router = APIRouter()
 
 # ==================== 数据模型 ====================
 
+
 class TaskCreate(BaseModel):
     """创建任务请求"""
+
     title: str = Field(..., description="任务标题")
     description: str = Field(default="", description="任务描述")
     sample_ids: list[str] = Field(..., description="样本ID列表")
@@ -28,17 +32,20 @@ class TaskCreate(BaseModel):
 
 class TaskStatusUpdate(BaseModel):
     """更新任务状态请求"""
+
     status: str = Field(..., description="新状态")
     progress: int | None = Field(None, ge=0, le=100, description="进度")
 
 
 class TaskNoteCreate(BaseModel):
     """添加任务备注请求"""
+
     content: str = Field(..., description="备注内容")
 
 
 class TeamMemberCreate(BaseModel):
     """添加团队成员请求"""
+
     name: str = Field(..., description="姓名")
     role: str = Field(default="审计员", description="角色")
     email: str | None = Field(None, description="邮箱")
@@ -46,18 +53,16 @@ class TeamMemberCreate(BaseModel):
 
 class AutoAssignRequest(BaseModel):
     """自动分派请求"""
+
     sample_ids: list[str] = Field(..., description="样本ID列表")
     strategy: str = Field(default="balanced", description="分派策略")
 
 
 # ==================== API端点 ====================
 
+
 @router.post("/projects/{project_id}/tasks", status_code=201)
-async def create_task(
-    project_id: str,
-    task: TaskCreate,
-    current_user = Depends(get_current_user)
-):
+async def create_task(project_id: str, task: TaskCreate, current_user=Depends(get_current_user)):
     """创建任务"""
     # 验证项目存在
     with get_db_cursor() as cursor:
@@ -74,23 +79,30 @@ async def create_task(
             assignee_id=task.assignee_id,
             assignee_name=task.assignee_name,
             priority=TaskPriority(task.priority),
-            deadline=task.deadline
+            deadline=task.deadline,
         )
 
-        return {
-            "message": "任务创建成功",
-            "task_id": new_task.id
-        }
+        # 记录审计轨迹：任务分派
+        audit_trail.record_task_assignment(
+            project_id=project_id,
+            task_id=new_task.id,
+            assignee_name=task.assignee_name,
+            sample_count=len(task.sample_ids),
+            user_id=current_user.id,
+            user_name=current_user.username,
+        )
+
+        return {"message": "任务创建成功", "task_id": new_task.id}
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"创建失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"创建失败: {str(e)}") from None
 
 
 @router.get("/projects/{project_id}/tasks")
 async def list_tasks(
     project_id: str,
     status: str | None = Query(None, description="按状态筛选"),
-    assignee_id: str | None = Query(None, description="按被分派人筛选")
+    assignee_id: str | None = Query(None, description="按被分派人筛选"),
 ):
     """获取任务列表"""
     # 验证项目存在
@@ -102,9 +114,7 @@ async def list_tasks(
     status_enum = TaskStatus(status) if status else None
 
     tasks = task_manager.get_project_tasks(
-        project_id=project_id,
-        status=status_enum,
-        assignee_id=assignee_id
+        project_id=project_id, status=status_enum, assignee_id=assignee_id
     )
 
     return {
@@ -119,10 +129,10 @@ async def list_tasks(
                 "progress": t.progress,
                 "sample_count": len(t.sample_ids),
                 "deadline": str(t.deadline) if t.deadline else None,
-                "created_at": str(t.created_at)
+                "created_at": str(t.created_at),
             }
             for t in tasks
-        ]
+        ],
     }
 
 
@@ -149,16 +159,13 @@ async def get_task(project_id: str, task_id: str):
         "notes": task.notes,
         "created_at": str(task.created_at),
         "started_at": str(task.started_at) if task.started_at else None,
-        "completed_at": str(task.completed_at) if task.completed_at else None
+        "completed_at": str(task.completed_at) if task.completed_at else None,
     }
 
 
 @router.put("/projects/{project_id}/tasks/{task_id}/status")
 async def update_task_status(
-    project_id: str,
-    task_id: str,
-    update: TaskStatusUpdate,
-    current_user = Depends(get_current_user)
+    project_id: str, task_id: str, update: TaskStatusUpdate, current_user=Depends(get_current_user)
 ):
     """更新任务状态"""
     task = task_manager.get_task(task_id)
@@ -168,27 +175,46 @@ async def update_task_status(
 
     try:
         updated_task = task_manager.update_task_status(
-            task_id=task_id,
-            status=TaskStatus(update.status),
-            progress=update.progress
+            task_id=task_id, status=TaskStatus(update.status), progress=update.progress
+        )
+
+        # 记录审计轨迹：任务状态变更
+        action_type = update.status
+        audit_trail.record(
+            project_id=project_id,
+            event=AuditEvent(
+                action=AuditAction.TASK_STARTED
+                if action_type == "in_progress"
+                else AuditAction.TASK_COMPLETED
+                if action_type in ("completed", "review")
+                else AuditAction.TASK_ASSIGNED,
+                target_type="task",
+                target_id=task_id,
+                user_id=current_user.id if current_user else "system",
+                user_name=current_user.username if current_user else "系统",
+                reason=f"任务状态变更为：{action_type}",
+                method="人工操作",
+                result=f"进度：{update.progress or updated_task.progress}%",
+                details={
+                    "status": action_type,
+                    "progress": update.progress or updated_task.progress,
+                },
+            ),
         )
 
         return {
             "message": "状态更新成功",
             "status": updated_task.status.value,
-            "progress": updated_task.progress
+            "progress": updated_task.progress,
         }
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"更新失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"更新失败: {str(e)}") from None
 
 
 @router.post("/projects/{project_id}/tasks/{task_id}/notes")
 async def add_task_note(
-    project_id: str,
-    task_id: str,
-    note: TaskNoteCreate,
-    current_user = Depends(get_current_user)
+    project_id: str, task_id: str, note: TaskNoteCreate, current_user=Depends(get_current_user)
 ):
     """添加任务备注"""
     task = task_manager.get_task(task_id)
@@ -200,7 +226,7 @@ async def add_task_note(
         task_id=task_id,
         user_id=current_user.id,
         user_name=current_user.username,
-        content=note.content
+        content=note.content,
     )
 
     return {"message": "备注添加成功"}
@@ -208,9 +234,7 @@ async def add_task_note(
 
 @router.post("/projects/{project_id}/tasks/auto-assign")
 async def auto_assign_tasks(
-    project_id: str,
-    request: AutoAssignRequest,
-    current_user = Depends(get_current_user)
+    project_id: str, request: AutoAssignRequest, current_user=Depends(get_current_user)
 ):
     """自动分派任务"""
     # 验证项目存在
@@ -230,8 +254,19 @@ async def auto_assign_tasks(
             project_id=project_id,
             sample_ids=request.sample_ids,
             team_members=members,
-            strategy=request.strategy
+            strategy=request.strategy,
         )
+
+        # 记录审计轨迹：自动分派
+        for t in tasks:
+            audit_trail.record_task_assignment(
+                project_id=project_id,
+                task_id=t.id,
+                assignee_name=t.assignee_name,
+                sample_count=len(t.sample_ids),
+                user_id=current_user.id,
+                user_name=current_user.username,
+            )
 
         return {
             "message": "自动分派成功",
@@ -240,14 +275,14 @@ async def auto_assign_tasks(
                 {
                     "task_id": t.id,
                     "assignee_name": t.assignee_name,
-                    "sample_count": len(t.sample_ids)
+                    "sample_count": len(t.sample_ids),
                 }
                 for t in tasks
-            ]
+            ],
         }
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"分派失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"分派失败: {str(e)}") from None
 
 
 @router.get("/projects/{project_id}/tasks/progress")
@@ -268,15 +303,12 @@ async def get_task_progress(project_id: str):
         "pending": progress.pending,
         "review": progress.review,
         "overdue": progress.overdue,
-        "completion_rate": f"{progress.completion_rate * 100:.1f}%"
+        "completion_rate": f"{progress.completion_rate * 100:.1f}%",
     }
 
 
 @router.post("/projects/{project_id}/team-members", status_code=201)
-async def add_team_member(
-    project_id: str,
-    member: TeamMemberCreate
-):
+async def add_team_member(project_id: str, member: TeamMemberCreate):
     """添加团队成员"""
     # 验证项目存在
     with get_db_cursor() as cursor:
@@ -285,16 +317,10 @@ async def add_team_member(
             raise HTTPException(status_code=404, detail="项目不存在")
 
     new_member = task_manager.add_team_member(
-        project_id=project_id,
-        name=member.name,
-        role=member.role,
-        email=member.email
+        project_id=project_id, name=member.name, role=member.role, email=member.email
     )
 
-    return {
-        "message": "成员添加成功",
-        "member_id": new_member.id
-    }
+    return {"message": "成员添加成功", "member_id": new_member.id}
 
 
 @router.get("/projects/{project_id}/team-members")
@@ -304,24 +330,12 @@ async def list_team_members(project_id: str):
 
     return {
         "total": len(members),
-        "items": [
-            {
-                "id": m.id,
-                "name": m.name,
-                "role": m.role,
-                "email": m.email
-            }
-            for m in members
-        ]
+        "items": [{"id": m.id, "name": m.name, "role": m.role, "email": m.email} for m in members],
     }
 
 
 @router.delete("/projects/{project_id}/tasks/{task_id}")
-async def delete_task(
-    project_id: str,
-    task_id: str,
-    current_user = Depends(get_current_user)
-):
+async def delete_task(project_id: str, task_id: str, current_user=Depends(get_current_user)):
     """删除任务"""
     task = task_manager.get_task(task_id)
 

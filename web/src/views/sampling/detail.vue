@@ -27,6 +27,19 @@
       </div>
     </div>
 
+    <!-- AI分析进度提示 -->
+    <el-alert
+      v-if="aiProcessing || record?.status === 'processing'"
+      type="info"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 16px"
+    >
+      <template #title>
+        AI风险分析进行中，当前显示的是基于规则的风险评估，分析完成后将自动更新...
+      </template>
+    </el-alert>
+
     <!-- 统计卡片 -->
     <div class="stats-section" v-loading="loading">
       <div class="stat-card">
@@ -153,7 +166,7 @@
             <span v-else class="no-risk">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="风险标签" min-width="200" class-name="risk-tags-column">
+        <el-table-column label="风险标签" min-width="260" class-name="risk-tags-column">
           <template #default="{ row }">
             <div v-if="row.risk_tags && row.risk_tags.length > 0" class="risk-tags-wrap">
               <el-tag
@@ -169,7 +182,7 @@
             <span v-else class="no-risk">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="风险因素" min-width="300" class-name="risk-factors-column">
+        <el-table-column label="风险因素" min-width="390" class-name="risk-factors-column">
           <template #default="{ row }">
             <div v-if="(row.risk_factors && row.risk_factors.length > 0) || row.explanation" class="risk-factors-cell">
               <div class="ai-analysis-section">
@@ -283,7 +296,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, Download, ArrowDown, Search, Document, Warning, InfoFilled, CircleCheck, Picture, Reading } from '@element-plus/icons-vue'
@@ -310,6 +323,39 @@ const pagination = reactive({
 const projectId = computed(() => route.query.projectId)
 const recordId = computed(() => route.query.recordId)
 
+// AI分析轮询
+const aiProcessing = ref(false)
+let pollTimer = null
+
+const startPolling = () => {
+  if (pollTimer) return
+  aiProcessing.value = true
+  pollTimer = setInterval(async () => {
+    try {
+      const status = await samplingApi.getSamplingStatus(projectId.value, recordId.value)
+      if (status.ai_completed) {
+        stopPolling()
+        aiProcessing.value = false
+        ElMessage.success('AI风险分析完成')
+        loadDetail()
+      }
+    } catch (e) {
+      // 轮询失败不中断
+    }
+  }, 3000)
+}
+
+const stopPolling = () => {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+onUnmounted(() => {
+  stopPolling()
+})
+
 // 过滤后的样本
 const filteredSamples = computed(() => {
   let result = samples.value
@@ -328,9 +374,8 @@ const filteredSamples = computed(() => {
 
 // 抽样比例
 const samplingRate = computed(() => {
-  if (!record.value) return 0
-  // 假设项目有1000张凭证
-  return Math.round((record.value.sample_size / 1000) * 100 * 100) / 100
+  if (!record.value || !record.value.population_size) return 0
+  return Math.round((record.value.sample_size / record.value.population_size) * 100 * 100) / 100
 })
 
 const getRuleTypeName = (type) => {
@@ -347,14 +392,14 @@ const getRuleTypeName = (type) => {
 
 const getRuleTypeTag = (type) => {
   const tags = {
-    'random': '',
+    'random': 'info',
     'amount': 'success',
     'subject': 'warning',
     'date': 'info',
     'stratified': 'warning',
     'ai': 'danger'
   }
-  return tags[type] || ''
+  return tags[type] || 'info'
 }
 
 const formatTime = (time) => {
@@ -436,7 +481,8 @@ const downloadAttachment = (att) => {
 
 const loadDetail = async () => {
   if (!projectId.value || !recordId.value) {
-    ElMessage.error('缺少必要参数')
+    ElMessage.warning('请从抽样结果页进入详情')
+    router.replace('/sampling/results')
     return
   }
 
@@ -446,6 +492,11 @@ const loadDetail = async () => {
     record.value = res.record
     samples.value = res.samples || []
     pagination.total = samples.value.length
+
+    // 如果AI分析仍在进行中，启动轮询
+    if (res.record?.status === 'processing') {
+      startPolling()
+    }
   } catch (error) {
     console.error(error)
     ElMessage.error('加载详情失败')

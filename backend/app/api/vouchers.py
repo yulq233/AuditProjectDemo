@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.core.database import get_db, get_db_cursor
+from app.services.audit_trail_service import audit_trail
 from app.services.llm_service import get_recognition_service
 
 router = APIRouter()
@@ -359,10 +360,14 @@ async def import_vouchers(
             "摘要": "description",
             "交易对手": "counterparty",
             "对方单位": "counterparty",
+            "对方科目": "counterparty",
             "往来单位": "counterparty",
             "借方金额": "debit_amount",
             "贷方金额": "credit_amount",
         }
+
+        # 去除列名两端空白，避免因空格导致映射失效
+        df.columns = df.columns.str.strip()
 
         # 重命名列
         df = df.rename(columns=column_mapping)
@@ -413,7 +418,7 @@ async def import_vouchers(
                             try:
                                 voucher_date = pd.to_datetime(date_val).date()
                             except:
-                                raise ValueError(f"日期格式错误: {date_val}")
+                                raise ValueError(f"日期格式错误: {date_val}") from None
 
                     # 处理金额 - 支持借方/贷方金额
                     amount = None
@@ -463,10 +468,18 @@ async def import_vouchers(
 
             get_db().commit()
 
+            # 记录审计轨迹：凭证导入
+            audit_trail.record_voucher_import(
+                project_id=project_id,
+                file_name=filename,
+                success_count=success,
+                fail_count=failed,
+            )
+
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"导入失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"导入失败: {str(e)}") from None
 
     return ImportResult(
         success=success,
@@ -705,7 +718,8 @@ async def upload_attachments(
         with get_db_cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO voucher_attachments (id, voucher_id, file_name, file_path, file_size, file_type, uploaded_at)
+                INSERT INTO voucher_attachments
+                    (id, voucher_id, file_name, file_path, file_size, file_type, uploaded_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
@@ -789,7 +803,8 @@ async def recognize_attachment(project_id: str, voucher_id: str, attachment_id: 
 
         # 获取附件信息
         cursor.execute(
-            "SELECT file_path, file_name, file_type FROM voucher_attachments WHERE id = ? AND voucher_id = ?",
+            "SELECT file_path, file_name, file_type "
+            "FROM voucher_attachments WHERE id = ? AND voucher_id = ?",
             [attachment_id, voucher_id],
         )
         attachment_row = cursor.fetchone()
@@ -917,7 +932,7 @@ async def recognize_attachment(project_id: str, voucher_id: str, attachment_id: 
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"识别失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"识别失败: {str(e)}") from None
 
 
 @router.get(
@@ -971,7 +986,10 @@ async def ocr_voucher(
 
         # 从附件表获取第一个图片附件
         cursor.execute(
-            "SELECT file_path FROM voucher_attachments WHERE voucher_id = ? AND file_type IN ('.jpg', '.jpeg', '.png', '.bmp', '.gif', '.pdf') ORDER BY uploaded_at DESC LIMIT 1",
+            "SELECT file_path FROM voucher_attachments "
+            "WHERE voucher_id = ? AND file_type IN "
+            "('jpg', '.jpeg', '.png', '.bmp', '.gif', '.pdf') "
+            "ORDER BY uploaded_at DESC LIMIT 1",
             [voucher_id],
         )
         attachment_row = cursor.fetchone()
@@ -1007,7 +1025,7 @@ async def ocr_voucher(
         }
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"OCR识别失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"OCR识别失败: {str(e)}") from None
 
 
 @router.get("/projects/{project_id}/vouchers/{voucher_id}/ocr")
@@ -1165,7 +1183,8 @@ async def ai_recognize_voucher(project_id: str, voucher_id: str):
     with get_db_cursor() as cursor:
         # 验证凭证存在
         cursor.execute(
-            "SELECT voucher_no, subject_name, description FROM vouchers WHERE id = ? AND project_id = ?",
+            "SELECT voucher_no, subject_name, description "
+            "FROM vouchers WHERE id = ? AND project_id = ?",
             [voucher_id, project_id],
         )
         row = cursor.fetchone()
@@ -1177,7 +1196,9 @@ async def ai_recognize_voucher(project_id: str, voucher_id: str):
 
         # 从附件表获取第一个附件
         cursor.execute(
-            "SELECT file_path, file_name, file_type FROM voucher_attachments WHERE voucher_id = ? ORDER BY uploaded_at DESC LIMIT 1",
+            "SELECT file_path, file_name, file_type "
+            "FROM voucher_attachments WHERE voucher_id = ? "
+            "ORDER BY uploaded_at DESC LIMIT 1",
             [voucher_id],
         )
         attachment_row = cursor.fetchone()
@@ -1313,4 +1334,4 @@ async def ai_recognize_voucher(project_id: str, voucher_id: str):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"AI识别失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"AI识别失败: {str(e)}") from None

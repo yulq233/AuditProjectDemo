@@ -11,6 +11,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.core.database import get_db_cursor
+from app.services.audit_trail_service import AuditAction, AuditEvent, audit_trail
 from app.services.export_service import excel_exporter, pdf_exporter
 from app.services.three_way_matching_service import ThreeWayMatcher
 from app.services.working_paper_service import PaperType, working_paper_generator
@@ -87,6 +88,13 @@ async def generate_paper(project_id: str, request: PaperGenerateRequest):
 
         else:
             raise HTTPException(status_code=400, detail=f"未知底稿类型：{request.paper_type}")
+
+        # 记录审计轨迹：底稿生成
+        audit_trail.record_paper_generation(
+            project_id=project_id,
+            paper_id=paper.id,
+            paper_type=paper.paper_type.value,
+        )
 
         return {
             "message": "底稿生成成功",
@@ -237,6 +245,22 @@ async def export_paper(
             file_data = excel_exporter.export_project_summary(project_id)
             filename = f"{paper.title}.xlsx"
             media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+        # 记录审计轨迹：底稿导出
+        audit_trail.record(
+            project_id=project_id,
+            event=AuditEvent(
+                action=AuditAction.PAPER_EXPORTED,
+                target_type="paper",
+                target_id=paper_id,
+                user_id="system",
+                user_name="系统",
+                reason=f"导出底稿【{paper.title}】",
+                method=f"{format.upper()}导出",
+                result=f"导出成功：{filename}",
+                details={"paper_type": paper.paper_type.value, "format": format},
+            ),
+        )
 
         return Response(
             content=file_data,

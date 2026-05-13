@@ -15,7 +15,7 @@
           <el-icon><Cpu /></el-icon>
           执行AI测试
         </el-button>
-        <el-button @click="batchTest" :disabled="selectedSamples.length === 0">
+        <el-button @click="batchTest" :disabled="selectedSamples.length === 0 || testing">
           批量测试选中项
         </el-button>
       </div>
@@ -23,6 +23,17 @@
 
     <!-- 测试进度 -->
     <el-card class="progress-card" v-if="selectedRecordId">
+      <el-alert
+        v-if="testing"
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 16px"
+      >
+        <template #title>
+          AI测试进行中，当前显示实时进度，完成后自动刷新...
+        </template>
+      </el-alert>
       <div class="progress-stats">
         <div class="stat-item">
           <span class="stat-value">{{ testStats.total }}</span>
@@ -31,6 +42,10 @@
         <div class="stat-item">
           <span class="stat-value pending">{{ testStats.pending }}</span>
           <span class="stat-label">待测试</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-value info">{{ testing ? '...' : 0 }}</span>
+          <span class="stat-label">测试中</span>
         </div>
         <div class="stat-item">
           <span class="stat-value success">{{ testStats.completed }}</span>
@@ -47,7 +62,8 @@
       </div>
       <el-progress
         :percentage="testProgress"
-        :status="testProgress === 100 ? 'success' : ''"
+        :status="testing ? '' : (testProgress === 100 ? 'success' : '')"
+        :indeterminate="testing"
       />
     </el-card>
 
@@ -70,14 +86,14 @@
         </el-table-column>
         <el-table-column prop="subject_name" label="科目" width="120" />
         <el-table-column prop="description" label="摘要" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="test_status" label="测试状态" width="100">
+        <el-table-column prop="test_status" label="测试状态" width="130">
           <template #default="{ row }">
             <el-tag :type="getStatusTag(row.test_status)" size="small">
               {{ getStatusLabel(row.test_status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="ai_test_result" label="AI判定" width="100">
+        <el-table-column prop="ai_test_result" label="AI判定" width="130">
           <template #default="{ row }">
             <el-tag v-if="row.ai_test_result" :type="getAiResultTag(row.ai_test_result)" size="small">
               {{ getAiResultLabel(row.ai_test_result) }}
@@ -221,7 +237,7 @@
         <!-- 判定结论 -->
         <div class="detail-section">
           <h4>判定结论</h4>
-          <div class="conclusion-box" :class="aiTestDetail.ai_conclusion">
+          <div class="conclusion-box" :class="aiTestDetail.ai_conclusion || 'pending'">
             <el-icon :size="32">
               <CircleCheck v-if="aiTestDetail.ai_conclusion === 'valid'" />
               <Warning v-else-if="aiTestDetail.ai_conclusion === 'abnormal'" />
@@ -229,7 +245,8 @@
             </el-icon>
             <div class="conclusion-text">
               <span class="conclusion-label">{{ getAiResultLabel(aiTestDetail.ai_conclusion) }}</span>
-              <span class="confidence">置信度: {{ (aiTestDetail.confidence * 100).toFixed(0) }}%</span>
+              <span v-if="aiTestDetail.ai_conclusion" class="confidence">置信度: {{ (aiTestDetail.confidence * 100).toFixed(0) }}%</span>
+              <span v-else class="confidence">以下为抽样阶段风险分析数据</span>
             </div>
           </div>
         </div>
@@ -265,7 +282,7 @@
                 </el-tag>
                 <el-empty v-if="!aiTestDetail.risk_factors?.length" description="无风险因素" :image-size="60" />
               </div>
-              <div class="risk-level">
+              <div class="risk-level" v-if="aiTestDetail.risk_level">
                 <span>风险等级：</span>
                 <el-tag :type="aiTestDetail.risk_level === 'high' ? 'danger' : (aiTestDetail.risk_level === 'medium' ? 'warning' : 'success')">
                   {{ aiTestDetail.risk_level === 'high' ? '高' : (aiTestDetail.risk_level === 'medium' ? '中' : '低') }}
@@ -273,6 +290,10 @@
               </div>
             </el-col>
           </el-row>
+          <div v-if="aiTestDetail.risk_analysis" class="risk-analysis-text">
+            <div class="factor-title">分析说明</div>
+            <p>{{ aiTestDetail.risk_analysis }}</p>
+          </div>
         </div>
 
         <!-- 证据链分析 -->
@@ -317,7 +338,7 @@
             <span>完整性评分：</span>
             <el-progress
               :percentage="aiTestDetail.evidence_analysis.completeness_score || 0"
-              :color="aiTestDetail.evidence_analysis.completeness_score >= 70 ? '#67c23a' : (aiTestDetail.evidence_analysis.completeness_score >= 40 ? '#e6a23c' : '#f56c6c')"
+              :color="(aiTestDetail.evidence_analysis.completeness_score || 0) >= 70 ? '#67c23a' : ((aiTestDetail.evidence_analysis.completeness_score || 0) >= 40 ? '#e6a23c' : '#f56c6c')"
               style="width: 200px; display: inline-block"
             />
             <el-tag
@@ -367,12 +388,14 @@
                 {{ (row.confidence * 100).toFixed(0) }}%
               </template>
             </el-table-column>
-            <el-table-column label="异常" width="150">
+            <el-table-column label="异常" min-width="220" class-name="anomaly-cell">
               <template #default="{ row }">
-                <el-tag v-for="a in row.anomalies" :key="a" type="warning" size="small" style="margin-right: 4px">
-                  {{ a }}
-                </el-tag>
-                <span v-if="!row.anomalies?.length" class="text-muted">-</span>
+                <div class="anomaly-tags-wrap">
+                  <el-tag v-for="a in row.anomalies" :key="a" type="warning" size="small">
+                    {{ a }}
+                  </el-tag>
+                  <span v-if="!row.anomalies?.length" class="text-muted">-</span>
+                </div>
               </template>
             </el-table-column>
           </el-table>
@@ -389,15 +412,74 @@
           />
           <div v-if="aiTestDetail.evidence_analysis.cross_validation.discrepancies?.length" style="margin-top: 12px">
             <div class="anomaly-title">不一致项</div>
-            <el-tag
-              v-for="d in aiTestDetail.evidence_analysis.cross_validation.discrepancies"
-              :key="d"
-              type="warning"
-              style="margin-right: 8px"
-            >
-              {{ d }}
-            </el-tag>
+            <div class="discrepancy-tags-wrap">
+              <el-tag
+                v-for="d in aiTestDetail.evidence_analysis.cross_validation.discrepancies"
+                :key="d"
+                type="warning"
+              >
+                {{ d }}
+              </el-tag>
+            </div>
           </div>
+        </div>
+
+        <!-- 错报记录 -->
+        <div class="detail-section" v-if="misstatements.length > 0">
+          <h4>错报记录</h4>
+          <el-table :data="misstatements" size="small" class="misstatement-table">
+            <el-table-column label="错报类型" width="120">
+              <template #default="{ row }">
+                {{ getMisstatementTypeLabel(row.misstatement_type) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="错报金额" width="120">
+              <template #default="{ row }">
+                {{ row.misstatement_amount ? formatAmount(row.misstatement_amount) : '-' }}
+              </template>
+            </el-table-column>
+            <el-table-column label="原始金额" width="120">
+              <template #default="{ row }">
+                {{ row.original_amount ? formatAmount(row.original_amount) : '-' }}
+              </template>
+            </el-table-column>
+            <el-table-column label="正确金额" width="120">
+              <template #default="{ row }">
+                {{ row.correct_amount ? formatAmount(row.correct_amount) : '-' }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="description" label="描述" min-width="160" show-overflow-tooltip />
+            <el-table-column label="来源" width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.identified_by === 'manual' ? 'primary' : 'warning'" size="small">
+                  {{ row.identified_by === 'manual' ? '人工' : 'AI识别' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="证据" width="70" align="center">
+              <template #default="{ row }">
+                <el-button v-if="row.evidence_url" link type="primary" size="small" @click="viewEvidence(row)">
+                  <el-icon><Link /></el-icon>
+                </el-button>
+                <span v-else class="text-muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="60" align="center">
+              <template #default="{ row }">
+                <el-popconfirm
+                  title="确定删除该错报记录？"
+                  confirm-button-text="删除"
+                  @confirm="deleteMisstatement(row)"
+                >
+                  <template #reference>
+                    <el-button link type="danger" size="small">
+                      <el-icon><Delete /></el-icon>
+                    </el-button>
+                  </template>
+                </el-popconfirm>
+              </template>
+            </el-table-column>
+          </el-table>
         </div>
       </div>
       <template #footer>
@@ -411,9 +493,9 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Cpu, CircleCheck, Warning, QuestionFilled, Document, Tickets, Money, Van } from '@element-plus/icons-vue'
+import { Cpu, CircleCheck, Warning, QuestionFilled, Document, Tickets, Money, Van, Link, Delete } from '@element-plus/icons-vue'
 import { samplingApi } from '@/api'
 
 const loading = ref(false)
@@ -459,6 +541,7 @@ const overrideForm = reactive({
 // AI分析详情对话框
 const detailDialogVisible = ref(false)
 const aiTestDetail = ref(null)
+const misstatements = ref([])
 
 const testProgress = computed(() => {
   if (testStats.value.total === 0) return 0
@@ -500,6 +583,11 @@ const loadSamples = async () => {
       else if (s.test_status === 'exception') stats.exception++
     })
     testStats.value = stats
+    // 有"测试中"状态的样本，自动恢复轮询
+    if (samples.value.some(s => s.test_status === 'testing')) {
+      testing.value = true
+      startPolling()
+    }
   } catch (error) {
     ElMessage.error('加载样本失败: ' + (error.response?.data?.detail || error.message))
   } finally {
@@ -511,28 +599,71 @@ const handleSelectionChange = (selection) => {
   selectedSamples.value = selection
 }
 
+// 轮询状态
+let pollTimer = null
+
+const startPolling = () => {
+  if (pollTimer) return
+  testing.value = true
+  pollTimer = setInterval(async () => {
+    try {
+      const status = await samplingApi.getSampleTestStatus(
+        localStorage.getItem('currentProjectId'),
+        selectedRecordId.value
+      )
+      testStats.value = {
+        total: status.total,
+        pending: status.pending,
+        completed: status.completed,
+        suspectedError: status.suspected_error,
+        needsReview: status.needs_review,
+        exception: status.exception
+      }
+      if (status.finished) {
+        stopPolling()
+        testing.value = false
+        ElMessage.success('AI测试完成')
+        loadSamples()
+      }
+    } catch (e) {
+      // 轮询失败不中断
+    }
+  }, 3000)
+}
+
+const stopPolling = () => {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
 const executeAiTest = async () => {
   if (!selectedRecordId.value) return
 
   const projectId = localStorage.getItem('currentProjectId')
-  const sampleIds = samples.value
-    .filter(s => s.test_status === 'pending')
-    .map(s => s.id)
+  // 如果有勾选的样本，只测试勾选的；否则测试所有pending样本
+  let sampleIds
+  if (selectedSamples.value.length > 0) {
+    sampleIds = selectedSamples.value.map(s => s.id)
+  } else {
+    sampleIds = samples.value
+      .filter(s => s.test_status === 'pending')
+      .map(s => s.id)
+  }
 
   if (sampleIds.length === 0) {
     ElMessage.warning('没有待测试的样本')
     return
   }
 
-  testing.value = true
   try {
     const result = await samplingApi.executeTest(projectId, { sample_ids: sampleIds })
-    ElMessage.success(`测试完成: ${result.total_tested}个样本, ${result.need_review_count}个需复核`)
+    ElMessage.success(result.message || 'AI测试已提交')
     loadSamples()
+    startPolling()
   } catch (error) {
-    ElMessage.error('测试失败: ' + (error.response?.data?.detail || error.message))
-  } finally {
-    testing.value = false
+    ElMessage.error('提交测试失败: ' + (error.response?.data?.detail || error.message))
   }
 }
 
@@ -542,17 +673,19 @@ const batchTest = async () => {
   const projectId = localStorage.getItem('currentProjectId')
   const sampleIds = selectedSamples.value.map(s => s.id)
 
-  testing.value = true
   try {
     const result = await samplingApi.executeTest(projectId, { sample_ids: sampleIds })
-    ElMessage.success(`测试完成: ${result.total_tested}个样本, ${result.need_review_count}个需复核`)
+    ElMessage.success(result.message || 'AI测试已提交')
     loadSamples()
+    startPolling()
   } catch (error) {
-    ElMessage.error('测试失败: ' + (error.response?.data?.detail || error.message))
-  } finally {
-    testing.value = false
+    ElMessage.error('提交测试失败: ' + (error.response?.data?.detail || error.message))
   }
 }
+
+onUnmounted(() => {
+  stopPolling()
+})
 
 const openMisstatementDialog = (row) => {
   currentSample.value = row
@@ -647,16 +780,38 @@ const viewDetail = async (row) => {
   try {
     const detail = await samplingApi.getSampleDetail(projectId, row.id)
     currentSample.value = row
-    aiTestDetail.value = detail.ai_test_result_detail || null
+    const raw = detail.ai_test_result_detail
+    if (raw) {
+      aiTestDetail.value = {
+        ...raw,
+        risk_score: raw.risk_score ?? 0,
+        risk_factors: raw.risk_factors || [],
+        risk_analysis: raw.risk_analysis || '',
+        evidence_analysis: raw.evidence_analysis ? { ...raw.evidence_analysis, completeness_score: raw.evidence_analysis.completeness_score ?? 0 } : {}
+      }
+    } else {
+      aiTestDetail.value = {
+        ai_conclusion: null,
+        confidence: 0.5, risk_level: null, risk_score: 0,
+        risk_factors: [], anomaly_descriptions: [],
+        evidence_analysis: {}, risk_analysis: ''
+      }
+    }
+    misstatements.value = detail.misstatements || []
     detailDialogVisible.value = true
   } catch (error) {
     // 如果获取详情失败，显示基本信息
     currentSample.value = row
+    misstatements.value = []
     aiTestDetail.value = {
       ai_conclusion: row.ai_test_result,
       risk_level: row.risk_level,
-      risk_score: row.risk_score,
-      confidence: 0.7
+      risk_score: row.risk_score ?? 0,
+      confidence: 0.5,
+      risk_factors: [],
+      anomaly_descriptions: [],
+      evidence_analysis: {},
+      risk_analysis: ''
     }
     detailDialogVisible.value = true
   }
@@ -713,8 +868,20 @@ const getAiResultTag = (result) => {
 }
 
 const getAiResultLabel = (result) => {
+  if (result === null || result === undefined) return '待AI测试'
   const map = { valid: '真实合理', abnormal: '存在异常', uncertain: '无法判断' }
   return map[result] || result || '-'
+}
+
+const getMisstatementTypeLabel = (type) => {
+  const map = {
+    amount_error: '金额错误',
+    missing_doc: '缺少支持性单据',
+    fictitious: '虚构交易',
+    classification: '分类错误',
+    other: '其他'
+  }
+  return map[type] || type || '-'
 }
 
 const getRiskColor = (score) => {
@@ -723,8 +890,28 @@ const getRiskColor = (score) => {
   return '#67c23a'
 }
 
-onMounted(() => {
-  loadSamplingRecords()
+const viewEvidence = (row) => {
+  if (row.evidence_url) {
+    window.open(row.evidence_url, '_blank')
+  }
+}
+
+const deleteMisstatement = async (row) => {
+  const projectId = localStorage.getItem('currentProjectId')
+  try {
+    await samplingApi.deleteMisstatement(projectId, row.id)
+    ElMessage.success('错报记录已删除')
+    // 刷新数据
+    const detail = await samplingApi.getSampleDetail(projectId, currentSample.value.id)
+    misstatements.value = detail.misstatements || []
+    loadSamples()
+  } catch (error) {
+    ElMessage.error('删除失败: ' + (error.response?.data?.detail || error.message))
+  }
+}
+
+onMounted(async () => {
+  await loadSamplingRecords()
 })
 </script>
 
@@ -755,6 +942,7 @@ onMounted(() => {
       color: #303133;
 
       &.pending { color: #909399; }
+      &.info { color: #409eff; }
       &.success { color: #67c23a; }
       &.danger { color: #f56c6c; }
       &.warning { color: #e6a23c; }
@@ -791,14 +979,26 @@ onMounted(() => {
 
 .ai-detail-content {
   .detail-section {
-    margin-bottom: 24px;
+    margin-bottom: 20px;
+    padding: 0 4px;
 
     h4 {
-      margin-bottom: 16px;
+      margin: 0 0 12px 0;
       padding-bottom: 8px;
       border-bottom: 1px solid #ebeef5;
-      font-size: 15px;
+      font-size: 14px;
+      font-weight: 600;
       color: #303133;
+    }
+
+    .el-table {
+      border-radius: 6px;
+    }
+  }
+
+  .misstatement-table {
+    td {
+      text-align: left !important;
     }
   }
 
@@ -823,6 +1023,11 @@ onMounted(() => {
     &.uncertain {
       background: #fdf6ec;
       color: #e6a23c;
+    }
+
+    &.pending {
+      background: #f5f7fa;
+      color: #909399;
     }
 
     .conclusion-text {
@@ -872,6 +1077,19 @@ onMounted(() => {
     font-size: 14px;
   }
 
+  .risk-analysis-text {
+    margin-top: 12px;
+    p {
+      margin: 8px 0 0;
+      font-size: 13px;
+      color: #606266;
+      line-height: 1.6;
+      background: #f5f7fa;
+      padding: 10px 12px;
+      border-radius: 6px;
+    }
+  }
+
   .evidence-item {
     display: flex;
     flex-direction: column;
@@ -913,5 +1131,25 @@ onMounted(() => {
       font-weight: 500;
     }
   }
+
+  .anomaly-tags-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .discrepancy-tags-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
+</style>
+
+<style lang="scss">
+/* 附件分析表格异常列自动换行（需解除 scoped） */
+.anomaly-cell .cell {
+  white-space: normal !important;
+  word-break: break-all;
 }
 </style>

@@ -1441,7 +1441,6 @@ onUnmounted(() => {
 .table-scroll-wrapper {
   width: 100%;
   overflow: auto;
-  max-height: 600px;
 }
 
 .table-scroll-wrapper::-webkit-scrollbar {

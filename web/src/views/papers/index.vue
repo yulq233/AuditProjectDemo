@@ -91,10 +91,6 @@
             <pre class="section-content">{{ section.content }}</pre>
           </div>
         </div>
-        <div v-if="selectedPaper.ai_description" class="ai-description">
-          <h4>AI 审计说明</h4>
-          <pre class="section-content">{{ selectedPaper.ai_description }}</pre>
-        </div>
       </div>
     </el-card>
 

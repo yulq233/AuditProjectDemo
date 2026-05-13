@@ -188,6 +188,7 @@
         :on-change="handleFileChange"
         :file-list="importFileList"
         class="upload-area"
+        v-if="!importResult"
       >
         <div class="upload-content">
           <el-icon class="upload-icon"><UploadFilled /></el-icon>
@@ -220,9 +221,18 @@
       </div>
 
       <template #footer>
-        <el-button @click="closeImportDialog">取消</el-button>
-        <el-button type="primary" :loading="importing" @click="importVouchers" :disabled="!uploadFile">
+        <el-button @click="closeImportDialog">{{ importResult ? '关闭' : '取消' }}</el-button>
+        <el-button
+          v-if="!importResult"
+          type="primary"
+          :loading="importing"
+          @click="importVouchers"
+          :disabled="!uploadFile"
+        >
           开始导入
+        </el-button>
+        <el-button v-else type="primary" @click="closeImportDialog">
+          确认
         </el-button>
       </template>
     </el-dialog>

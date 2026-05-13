@@ -104,6 +104,10 @@
                 <el-button type="primary" link @click="analyzePopulationRisk" :loading="analyzingRisk" style="margin-left: 40px">
                   AI风险分析
                 </el-button>
+                <span v-if="riskAnalysisProgress" style="margin-left: 12px; color: #409eff; font-size: 13px">
+                  <el-icon class="is-loading"><Loading /></el-icon>
+                  {{ riskAnalysisProgress }}
+                </span>
               </div>
               <el-button v-else type="primary" link @click="loadPopulationStats" :loading="loadingStats">
                 点击获取总体统计
@@ -272,6 +276,14 @@
                       <span v-else style="color: #909399">无附件</span>
                     </template>
                   </el-table-column>
+                  <el-table-column label="分析时间" width="140" align="center">
+                    <template #default="{ row }">
+                      <span v-if="row.risk_analyzed_at" style="font-size: 12px; color: #606266">
+                        {{ formatAnalyzedAt(row.risk_analyzed_at) }}
+                      </span>
+                      <span v-else style="color: #909399; font-size: 12px">-</span>
+                    </template>
+                  </el-table-column>
                 </el-table>
 
                 <!-- 分页 -->
@@ -324,7 +336,10 @@
               <el-button type="primary" @click="getStrategyRecommend" :loading="loadingStrategy" :disabled="!wizardForm.projectId">
                 获取策略推荐
               </el-button>
-              <span style="color: #909399; font-size: 12px; margin-left: 8px;">
+              <span v-if="populationAnalysisId" style="color: #67c23a; font-size: 12px; margin-left: 8px;">
+                将基于AI风险分析结果推荐策略
+              </span>
+              <span v-else style="color: #909399; font-size: 12px; margin-left: 8px;">
                 基于项目风险特征推荐抽样方法和参数
               </span>
             </el-form-item>
@@ -338,6 +353,12 @@
                   </el-tag>
                   <el-tag type="primary" effect="plain" size="small">
                     {{ getMethodLabel(strategyRecommend.method) }}
+                  </el-tag>
+                  <el-tag v-if="strategyRecommend.based_on_analysis_id" type="success" size="small" effect="plain">
+                    AI分析驱动
+                  </el-tag>
+                  <el-tag v-else-if="strategyRecommend.based_on_risk_cache" type="warning" size="small" effect="plain">
+                    风险缓存驱动
                   </el-tag>
                   <span style="color: #606266; font-size: 13px;">
                     样本量：<strong>{{ strategyRecommend.sample_size }}</strong> 笔
@@ -362,7 +383,13 @@
                   <el-table-column prop="name" label="层级" width="100" />
                   <el-table-column label="金额范围" width="280">
                     <template #default="{ row }">
-                      {{ formatAmount(row.min_amount) }} - {{ formatAmount(row.max_amount) }}
+                      <template v-if="row.min_amount != null && row.max_amount != null">
+                        {{ formatAmount(row.min_amount) }} - {{ formatAmount(row.max_amount) }}
+                      </template>
+                      <template v-else-if="row.risk_level">
+                        {{ getRiskLevelLabel(row.risk_level) }}风险凭证
+                      </template>
+                      <template v-else>-</template>
                     </template>
                   </el-table-column>
                   <el-table-column prop="count" label="凭证数" width="100" />
@@ -626,7 +653,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Check } from '@element-plus/icons-vue'
+import { Check, Loading } from '@element-plus/icons-vue'
 import { projectApi, samplingApi, voucherApi, aiApi } from '@/api'
 import * as echarts from 'echarts'
 
@@ -640,6 +667,9 @@ const musPreview = ref(null)
 const systematicPreview = ref(null)
 const loadingStats = ref(false)
 const analyzingRisk = ref(false)
+const populationAnalysisId = ref(null)
+const riskAnalysisPolling = ref(null)
+const riskAnalysisProgress = ref('')
 const calculating = ref(false)
 const executing = ref(false)
 const loadingStrategy = ref(false)
@@ -852,6 +882,56 @@ const loadPopulationStats = async () => {
   }
 }
 
+const handleRiskAnalysisResult = (res) => {
+  if (res.results && res.results.length > 0) {
+    riskAnalysisResult.value = res.results[0]
+
+    if (riskAnalysisResult.value.voucher_risk_details) {
+      riskVoucherList.value = riskAnalysisResult.value.voucher_risk_details
+      riskVoucherTotal.value = riskVoucherList.value.length
+      riskVoucherPage.value = 1
+    }
+
+    if (riskAnalysisResult.value.stratification_config && wizardForm.sampling.method === 'stratified') {
+      applyAIStratificationConfig(riskAnalysisResult.value.stratification_config)
+    }
+  } else {
+    riskAnalysisResult.value = simulateRiskAnalysis(populationStats.value)
+    ElMessage.warning('AI返回结果为空，使用本地分析')
+  }
+}
+
+const startRiskPolling = () => {
+  stopRiskPolling()
+  riskAnalysisPolling.value = setInterval(async () => {
+    try {
+      const status = await aiApi.getPopulationRiskStatus(
+        wizardForm.projectId, populationAnalysisId.value
+      )
+      if (status.completed) {
+        stopRiskPolling()
+        analyzingRisk.value = false
+        riskAnalysisProgress.value = ''
+        if (status.result) {
+          handleRiskAnalysisResult({ results: [status.result] })
+          ElMessage.success('AI风险分析完成')
+        } else {
+          ElMessage.error('分析失败: ' + (status.error || '未知错误'))
+        }
+      }
+    } catch (e) {
+      // 轮询失败时静默重试
+    }
+  }, 2000)
+}
+
+const stopRiskPolling = () => {
+  if (riskAnalysisPolling.value) {
+    clearInterval(riskAnalysisPolling.value)
+    riskAnalysisPolling.value = null
+  }
+}
+
 const analyzePopulationRisk = async () => {
   if (!wizardForm.projectId || !populationStats.value) {
     ElMessage.warning('请先获取总体统计')
@@ -859,47 +939,33 @@ const analyzePopulationRisk = async () => {
   }
 
   analyzingRisk.value = true
+  riskAnalysisProgress.value = '正在提交分析任务...'
+
   try {
-    // 调用AI风险分析API
     const requestData = {
       project_id: wizardForm.projectId,
       analysis_type: 'population_risk',
       population_stats: populationStats.value
     }
-    console.log('AI风险分析请求:', JSON.stringify(requestData, null, 2))
-
     const res = await aiApi.analyze(requestData)
 
-    // 解析返回结果（results是数组，取第一个元素）
-    if (res.results && res.results.length > 0) {
-      riskAnalysisResult.value = res.results[0]
-
-      // 处理凭证风险详情列表
-      if (riskAnalysisResult.value.voucher_risk_details) {
-        riskVoucherList.value = riskAnalysisResult.value.voucher_risk_details
-        riskVoucherTotal.value = riskVoucherList.value.length
-        riskVoucherPage.value = 1
-      }
-
-      // 根据AI建议自动调整分层设置
-      if (riskAnalysisResult.value.stratification_config && wizardForm.sampling.method === 'stratified') {
-        applyAIStratificationConfig(riskAnalysisResult.value.stratification_config)
-      }
-
-      ElMessage.success('AI风险分析完成')
+    if (res.status === 'processing') {
+      populationAnalysisId.value = res.analysis_id
+      riskAnalysisProgress.value = `正在分析 ${res.voucher_count} 张凭证，请稍候...`
+      ElMessage.info(res.message || 'AI风险分析已提交，正在后台执行')
+      startRiskPolling()
     } else {
-      // 没有结果，使用本地模拟
-      riskAnalysisResult.value = simulateRiskAnalysis(populationStats.value)
-      ElMessage.warning('AI返回结果为空，使用本地分析')
+      // 向后兼容：服务端直接返回了结果
+      analyzingRisk.value = false
+      handleRiskAnalysisResult(res)
+      ElMessage.success('AI风险分析完成')
     }
   } catch (error) {
-    // 如果API调用失败，使用本地模拟分析
+    analyzingRisk.value = false
+    riskAnalysisProgress.value = ''
     console.error('AI风险分析失败:', error)
-    console.error('错误详情:', error.response?.data || error.message)
     riskAnalysisResult.value = simulateRiskAnalysis(populationStats.value)
     ElMessage.warning(`AI服务暂不可用: ${error.response?.data?.detail || error.message}`)
-  } finally {
-    analyzingRisk.value = false
   }
 }
 
@@ -1020,6 +1086,16 @@ const formatAmount = (amount) => {
   return amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+const formatAnalyzedAt = (val) => {
+  if (!val) return '-'
+  const d = new Date(val)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
 const getStrategyRecommend = async () => {
   if (!wizardForm.projectId) {
     ElMessage.warning('请先选择项目')
@@ -1028,17 +1104,39 @@ const getStrategyRecommend = async () => {
 
   loadingStrategy.value = true
   try {
+    const params = {
+      confidence_level: wizardForm.sampling.confidenceLevel / 100,
+      tolerable_error: wizardForm.sampling.tolerableError / 100,
+      expected_error: wizardForm.sampling.expectedError / 100
+    }
+    // 传递 Step2 AI 分析结果
+    if (populationAnalysisId.value) {
+      params.analysis_id = populationAnalysisId.value
+    }
+    // 传递总体范围筛选条件
+    if (wizardForm.population.scope !== 'all') {
+      params.population_scope = JSON.stringify({
+        scope: wizardForm.population.scope,
+        subjects: wizardForm.population.subjects,
+        start_date: wizardForm.population.startDate,
+        end_date: wizardForm.population.endDate,
+        min_amount: wizardForm.population.minAmount,
+        max_amount: wizardForm.population.maxAmount,
+      })
+    }
     const res = await samplingApi.getStrategyRecommend(
       wizardForm.projectId,
-      null, // subject_code = null for project-level
-      {
-        confidence_level: wizardForm.sampling.confidenceLevel / 100,
-        tolerable_error: wizardForm.sampling.tolerableError / 100,
-        expected_error: wizardForm.sampling.expectedError / 100
-      }
+      null,
+      params
     )
     strategyRecommend.value = res
-    ElMessage.success('策略推荐完成')
+    if (res.based_on_analysis_id) {
+      ElMessage.success('策略推荐完成（基于AI风险分析结果）')
+    } else if (res.based_on_risk_cache) {
+      ElMessage.success('策略推荐完成（基于风险缓存数据）')
+    } else {
+      ElMessage.success('策略推荐完成')
+    }
   } catch (error) {
     console.error(error)
     ElMessage.error('获取策略推荐失败: ' + (error.response?.data?.detail || error.message))
@@ -1134,7 +1232,23 @@ const calculateSampleSize = async () => {
 
   calculating.value = true
   try {
-    if (wizardForm.sampling.method === 'stratified') {
+    // 如果策略推荐基于AI风险分析且方法匹配，直接使用策略推荐的样本量
+    if (strategyRecommend.value?.based_on_analysis_id && strategyRecommend.value.method === wizardForm.sampling.method) {
+      const rec = strategyRecommend.value
+      const layersSummary = (rec.stratification || []).map(l => ({
+        name: l.name,
+        count: l.count,
+        sample_size: l.sample_size,
+        sampling_rate: l.sampling_rate ? Number((l.sampling_rate * 100).toFixed(1)) : 0,
+        risk_level: l.risk_level,
+      }))
+      sampleSizePreview.value = {
+        total_population: rec.total_population,
+        total_sample_size: rec.sample_size,
+        overall_sampling_rate: Number((rec.sampling_rate * 100).toFixed(2)),
+        layers_summary: layersSummary,
+      }
+    } else if (wizardForm.sampling.method === 'stratified') {
       const layers = wizardForm.sampling.layers.map(layer => ({
         ...layer,
         sampling_rate: layer.samplingRate / 100
@@ -1270,7 +1384,7 @@ const executeSampling = async () => {
         sampling_interval: musPreview.value?.sampling_interval,
         random_start: musPreview.value?.random_start
       })
-      ElMessage.success('MUS抽样执行成功')
+      ElMessage.success('抽样已提交，AI风险分析将在后台执行')
       router.push('/sampling/results')
     } else if (method === 'systematic') {
       // 系统抽样执行
@@ -1283,7 +1397,7 @@ const executeSampling = async () => {
         params.sampling_rate = wizardForm.sampling.systematicSamplingRate / 100
       }
       await samplingApi.executeSystematic(wizardForm.projectId, params)
-      ElMessage.success('系统抽样执行成功')
+      ElMessage.success('抽样已提交，AI风险分析将在后台执行')
       router.push('/sampling/results')
     } else {
       // 原有的抽样方法（随机、分层、判断）
@@ -1318,7 +1432,7 @@ const executeSampling = async () => {
         rule_id: rule.id
       })
 
-      ElMessage.success('抽样执行成功')
+      ElMessage.success('抽样已提交，AI风险分析将在后台执行')
       router.push('/sampling/results')
     }
   } catch (error) {
@@ -1333,6 +1447,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  stopRiskPolling()
   if (chartInstance) {
     chartInstance.dispose()
     chartInstance = null

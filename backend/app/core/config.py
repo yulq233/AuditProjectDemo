@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     AI_PROVIDER: str = "qwen"
 
     # 默认模型名称
-    AI_DEFAULT_MODEL: str = "qwen3.5-plus"
+    AI_DEFAULT_MODEL: str = "qwen3.5-27b"
 
     # AI温度参数
     AI_TEMPERATURE: float = 0.7
@@ -54,7 +54,8 @@ class Settings(BaseSettings):
 
     # 可用模型列表(逗号分隔的字符串)
     AI_AVAILABLE_MODELS: str = (
-        "qwen3.5-plus,qwen3.5-plus-2026-02-15,kimi-k2.5,MiniMax-M2.5,qwen3-max-2026-01-23"
+        "qwen3.5-27b,qwen3.5-plus,qwen3.5-plus-2026-02-15,"
+        "kimi-k2.5,MiniMax-M2.5,qwen3-max-2026-01-23"
     )
 
     # 通义千问配置
@@ -110,14 +111,21 @@ class Settings(BaseSettings):
     RISK_FUSION_RULE_WEIGHT: float = 0.6  # 规则引擎权重
     RISK_FUSION_AI_WEIGHT: float = 0.4  # AI分析权重
 
+    # 风险分析缓存有效期（天），超过后自动重新分析
+    RISK_CACHE_TTL_DAYS: int = 1
+
     # ==================== 模型定义（按用途分类） ====================
     # 通用对话/分析模型列表
     AI_GENERAL_MODELS: str = (
-        "qwen3.5-plus,qwen3.5-plus-2026-02-15,qwen3.5-flash,qwen3.5-122b-a10b,qwen3.5-35b-a3b"
+        "qwen3.5-27b,qwen3.5-plus,qwen3.5-plus-2026-02-15,"
+        "qwen3.5-flash,qwen3.5-122b-a10b,qwen3.5-35b-a3b"
     )
 
     # 视觉/识别模型列表（用于图片PDF识别）
-    AI_VISION_MODELS: str = "qwen3.5-omni-plus,qwen3.5-omni-plus-realtime,qwen3.5-omni-plus-2026-03-15,qwen3.5-omni-flash-2026-03-15"
+    AI_VISION_MODELS: str = (
+        "qwen3.5-omni-plus,qwen3.5-omni-plus-realtime,"
+        "qwen3.5-omni-plus-2026-03-15,qwen3.5-omni-flash-2026-03-15"
+    )
 
     # 风险分析模型列表
     AI_RISK_MODELS: str = (
@@ -142,11 +150,26 @@ class Settings(BaseSettings):
         env_file_encoding = "utf-8"
         extra = "ignore"  # 忽略额外的环境变量
 
+    # 运行时配置覆盖（通过API更新，不持久化到.env）
+    _purpose_overrides: dict = {}
+
+    def update_purpose_config(
+        self, purpose: str, provider: str, model: str, temperature: float, max_tokens: int
+    ) -> dict:
+        """运行时更新用途配置（仅更新内存，重启后失效）"""
+        self._purpose_overrides[purpose] = {
+            "provider": provider,
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        return self._purpose_overrides[purpose]
+
     def get_available_models(self) -> list[str]:
         """获取可用模型列表（通用）"""
         if self.AI_AVAILABLE_MODELS:
             return [m.strip() for m in self.AI_AVAILABLE_MODELS.split(",") if m.strip()]
-        return ["qwen3.5-plus"]
+        return ["qwen3.5-27b"]
 
     def get_models_for_purpose(self, purpose: str = "general") -> list[str]:
         """
@@ -161,9 +184,9 @@ class Settings(BaseSettings):
         if purpose == "recognition":
             models_str = self.AI_VISION_MODELS or "qwen-vl-max,glm-4v"
         elif purpose == "risk_analysis":
-            models_str = self.AI_RISK_MODELS or self.AI_GENERAL_MODELS or "qwen3.5-plus"
+            models_str = self.AI_RISK_MODELS or self.AI_GENERAL_MODELS or "qwen3.5-27b"
         else:  # general
-            models_str = self.AI_GENERAL_MODELS or self.AI_AVAILABLE_MODELS or "qwen3.5-plus"
+            models_str = self.AI_GENERAL_MODELS or self.AI_AVAILABLE_MODELS or "qwen3.5-27b"
 
         return [m.strip() for m in models_str.split(",") if m.strip()]
 
@@ -171,6 +194,13 @@ class Settings(BaseSettings):
         """获取模型详细信息"""
         # 通用对话模型
         general_models = {
+            "qwen3.5-27b": {
+                "name": "Qwen3.5 27B",
+                "description": "通义千问3.5 27B版本，通用对话与分析，适合日常审计任务",
+                "max_tokens": 32768,
+                "supports_stream": True,
+                "category": "general",
+            },
             "qwen3.5-plus": {
                 "name": "Qwen3.5 Plus",
                 "description": "通义千问3.5 Plus版本，性价比高，适合日常审计分析",
@@ -264,6 +294,38 @@ class Settings(BaseSettings):
                 "category": "vision",
                 "supports_image": True,
             },
+            "qwen3.5-omni-plus": {
+                "name": "Qwen3.5 Omni Plus",
+                "description": "通义千问3.5 Omni Plus，多模态旗舰模型",
+                "max_tokens": 65536,
+                "supports_stream": True,
+                "category": "vision",
+                "supports_image": True,
+            },
+            "qwen3.5-omni-plus-realtime": {
+                "name": "Qwen3.5 Omni Plus Realtime",
+                "description": "通义千问3.5 Omni Plus实时版，低延迟多模态",
+                "max_tokens": 65536,
+                "supports_stream": True,
+                "category": "vision",
+                "supports_image": True,
+            },
+            "qwen3.5-omni-plus-2026-03-15": {
+                "name": "Qwen3.5 Omni Plus (2026-03-15)",
+                "description": "通义千问3.5 Omni Plus 最新快照版",
+                "max_tokens": 65536,
+                "supports_stream": True,
+                "category": "vision",
+                "supports_image": True,
+            },
+            "qwen3.5-omni-flash-2026-03-15": {
+                "name": "Qwen3.5 Omni Flash (2026-03-15)",
+                "description": "通义千问3.5 Omni Flash，快速轻量多模态",
+                "max_tokens": 32768,
+                "supports_stream": True,
+                "category": "vision",
+                "supports_image": True,
+            },
         }
 
         # 合并所有模型配置
@@ -285,9 +347,10 @@ class Settings(BaseSettings):
         根据用途获取AI配置
 
         配置优先级（从高到低）：
-        1. 用途专用配置（如 AI_RECOGNITION_API_KEY）
-        2. 供应商全局配置（如 QWEN_API_KEY）
-        3. 默认配置
+        1. 运行时API覆盖（通过 update_purpose_config 设置）
+        2. 用途专用配置（如 AI_RECOGNITION_API_KEY）
+        3. 供应商全局配置（如 QWEN_API_KEY）
+        4. 默认配置
 
         Args:
             purpose: 用途类型 (general/recognition/risk_analysis)
@@ -295,6 +358,20 @@ class Settings(BaseSettings):
         Returns:
             Dict: AI配置字典，包含provider, model, temperature, api_key, base_url等
         """
+        # 检查是否有运行时覆盖
+        if purpose in self._purpose_overrides:
+            override = self._purpose_overrides[purpose]
+            api_key = self._get_api_key_for_provider(override["provider"])
+            base_url = self._get_base_url_for_provider(override["provider"])
+            return {
+                "provider": override["provider"],
+                "model": override["model"],
+                "temperature": override["temperature"],
+                "max_tokens": override["max_tokens"],
+                "api_key": api_key,
+                "base_url": base_url,
+            }
+
         if purpose == "recognition":
             provider = self.AI_RECOGNITION_PROVIDER or self.AI_PROVIDER
             model = self.AI_RECOGNITION_MODEL or self.AI_DEFAULT_MODEL

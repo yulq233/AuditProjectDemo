@@ -587,7 +587,8 @@ class WorkingPaperGenerator:
             issue_lines = ["| 凭证号 | 规则 | 严重度 | 说明 |", "|--------|------|--------|------|"]
             for item in high_risk_items:
                 issue_lines.append(
-                    f"| {item['voucher_no']} | {item['rule']} | {item['severity']} | {item['message'][:40]} |"
+                    f"| {item['voucher_no']} | {item['rule']} "
+                    f"| {item['severity']} | {item['message'][:40]} |"
                 )
             issues_content = "\n".join(issue_lines)
         else:
@@ -651,7 +652,8 @@ class WorkingPaperGenerator:
         with get_db_cursor() as cursor:
             # 项目整体风险
             cursor.execute(
-                "SELECT overall_risk_score, overall_risk_level FROM project_risk_overview WHERE project_id = ?",
+                "SELECT overall_risk_score, overall_risk_level "
+                "FROM project_risk_overview WHERE project_id = ?",
                 [project_id],
             )
             row = cursor.fetchone()
@@ -786,11 +788,27 @@ class WorkingPaperGenerator:
 
         # 五、应对措施
         if overall_level in ("high_risk", "critical"):
-            measures = "项目整体风险较高，建议：\n1. 扩大抽样范围\n2. 增加实质性测试程序\n3. 重点关注高风险科目\n4. 加强凭证审核"
+            measures = (
+                "项目整体风险较高，建议：\n"
+                "1. 扩大抽样范围\n"
+                "2. 增加实质性测试程序\n"
+                "3. 重点关注高风险科目\n"
+                "4. 加强凭证审核"
+            )
         elif overall_level == "medium_risk":
-            measures = "项目存在中等风险，建议：\n1. 按风险等级分层抽样\n2. 对异常交易进行核查\n3. 关注科目间关联性"
+            measures = (
+                "项目存在中等风险，建议：\n"
+                "1. 按风险等级分层抽样\n"
+                "2. 对异常交易进行核查\n"
+                "3. 关注科目间关联性"
+            )
         else:
-            measures = "项目整体风险可控，建议：\n1. 执行常规审计程序\n2. 保持职业谨慎\n3. 持续监控风险变化"
+            measures = (
+                "项目整体风险可控，建议：\n"
+                "1. 执行常规审计程序\n"
+                "2. 保持职业谨慎\n"
+                "3. 持续监控风险变化"
+            )
         sections.append(
             PaperSection(
                 title="五、应对措施",
@@ -832,7 +850,8 @@ class WorkingPaperGenerator:
             # 合规预警中的高风险调整事项
             cursor.execute(
                 """
-                SELECT ca.voucher_no, ca.rule_name, ca.severity, ca.alert_message, v.amount, v.subject_name
+                SELECT ca.voucher_no, ca.rule_name, ca.severity,
+                       ca.alert_message, v.amount, v.subject_name
                 FROM compliance_alerts ca
                 JOIN vouchers v ON ca.voucher_id = v.id
                 WHERE ca.project_id = ? AND ca.severity IN ('critical', 'high')
@@ -858,7 +877,8 @@ class WorkingPaperGenerator:
                 """
                 SELECT invoice_id, amount_difference
                 FROM matching_results
-                WHERE project_id = ? AND amount_difference IS NOT NULL AND ABS(amount_difference) > 0
+                WHERE project_id = ? AND amount_difference IS NOT NULL
+                  AND ABS(amount_difference) > 0
                 ORDER BY ABS(amount_difference) DESC
                 LIMIT 20
                 """,
@@ -881,7 +901,8 @@ class WorkingPaperGenerator:
                     f"本次审计共发现：\n\n"
                     f"1. 合规调整事项：{total_adjustments}项\n"
                     f"2. 三单匹配差异：{total_match_diffs}项\n\n"
-                    f"涉及科目：{len(set(i['subject'] for i in adjustment_items if i['subject']))}个"
+                    f"涉及科目："
+                    f"{len(set(i['subject'] for i in adjustment_items if i['subject']))}个"
                 ),
                 order=1,
                 data={
@@ -899,7 +920,8 @@ class WorkingPaperGenerator:
             ]
             for item in adjustment_items[:15]:
                 entry_lines.append(
-                    f"| {item['voucher_no']} | {item['subject']} | {item['amount']:,.2f} | {item['rule']} |"
+                    f"| {item['voucher_no']} | {item['subject']} | "
+                    f"{item['amount']:,.2f} | {item['rule']} |"
                 )
             entry_content = "\n".join(entry_lines)
         else:
@@ -1072,7 +1094,8 @@ class WorkingPaperGenerator:
             suggestions = []
             for i, f in enumerate(findings[:8], 1):
                 suggestions.append(
-                    f"{i}. {f['rule']}：建议完善相关审批流程和内部控制措施，减少{f['count']}次同类问题发生。"
+                    f"{i}. {f['rule']}：建议完善相关审批流程和内部控制措施，"
+                    f"减少{f['count']}次同类问题发生。"
                 )
             suggestions_content = "\n\n".join(suggestions)
         else:
@@ -1210,19 +1233,47 @@ class WorkingPaperGenerator:
             return {row[0] or "未分类": row[1] for row in cursor.fetchall()}
 
     def _get_risk_distribution(self, project_id: str) -> dict[str, int]:
-        """获取风险分布"""
+        """获取抽样样本的风险分布（仅统计已抽中样本，优先从分类结果表，无数据时从风险标签表兜底）"""
         with get_db_cursor() as cursor:
+            # 优先从分类结果表获取（仅限已抽中样本）
             cursor.execute(
                 """
                 SELECT vc.risk_tag, COUNT(*) as cnt
                 FROM voucher_categories vc
                 JOIN vouchers v ON vc.voucher_id = v.id
+                JOIN samples s ON s.voucher_id = v.id
                 WHERE v.project_id = ?
                 GROUP BY vc.risk_tag
                 """,
                 [project_id],
             )
-            return {row[0] or "normal": row[1] for row in cursor.fetchall()}
+            result = {row[0] or "normal": row[1] for row in cursor.fetchall()}
+
+            if result:
+                return result
+
+            # 兜底：从凭证风险标签表按严重程度聚合（仅限已抽中样本）
+            cursor.execute(
+                """
+                SELECT t.severity, COUNT(DISTINCT t.voucher_id) as cnt
+                FROM voucher_risk_tags t
+                JOIN vouchers v ON t.voucher_id = v.id
+                JOIN samples s ON s.voucher_id = v.id
+                WHERE v.project_id = ?
+                GROUP BY t.severity
+                """,
+                [project_id],
+            )
+            rows = cursor.fetchall()
+            if rows:
+                severity_map = {"high": "high_risk", "medium": "medium_risk", "low": "low_risk"}
+                agg: dict[str, int] = {}
+                for severity, cnt in rows:
+                    key = severity_map.get(severity, severity)
+                    agg[key] = agg.get(key, 0) + cnt
+                return agg
+
+            return {}
 
     def _generate_project_overview(self, project_info: dict[str, Any]) -> str:
         """生成项目概述"""
@@ -1236,7 +1287,18 @@ class WorkingPaperGenerator:
 
     def _generate_sampling_method_description(self, sampling_data: dict[str, Any]) -> str:
         """生成抽样方法说明"""
-        method = sampling_data.get("sampling_method", "随机抽样")
+        method_map = {
+            "random": "随机抽样",
+            "stratified": "分层抽样",
+            "systematic": "系统抽样",
+            "monetary_unit": "货币单位抽样(MUS)",
+            "cluster": "整群抽样",
+            "judgmental": "判断抽样",
+            "block": "区块抽样",
+            "haphazard": "随意抽样",
+        }
+        raw_method = sampling_data.get("sampling_method", "随机抽样")
+        method = method_map.get(raw_method, raw_method)
         rate = sampling_data.get("sampling_rate", 0) * 100
 
         return f"""
@@ -1292,11 +1354,24 @@ class WorkingPaperGenerator:
 
     def _generate_risk_distribution_table(self, risk_distribution: dict[str, int]) -> str:
         """生成风险分布表格"""
-        total = sum(risk_distribution.values()) or 1
+        if not risk_distribution:
+            return "暂无风险分布数据。"
+
+        risk_tag_map = {
+            "high_risk": "高风险",
+            "medium_risk": "中风险",
+            "low_risk": "低风险",
+            "anomaly": "异常",
+            "attention": "需关注",
+            "normal": "正常",
+            "verified": "已核实",
+        }
+        total = sum(risk_distribution.values())
 
         lines = ["| 风险等级 | 数量 | 占比 |", "|----------|------|------|"]
         for level, count in risk_distribution.items():
-            lines.append(f"| {level} | {count} | {count / total * 100:.1f}% |")
+            label = risk_tag_map.get(level, level)
+            lines.append(f"| {label} | {count} | {count / total * 100:.1f}% |")
 
         return "\n".join(lines)
 
@@ -1308,8 +1383,30 @@ class WorkingPaperGenerator:
         sample_size = sampling_data.get("sample_size", 0)
         rate = sampling_data.get("sampling_rate", 0) * 100
 
+        if not risk_distribution:
+            description = f"""
+【AI自动生成】
+
+本次审计共抽取{sample_size}个样本，占总体{population}笔凭证的{rate:.1f}%。
+
+风险分析结果：暂无风险分类数据，请先执行风险分析或分类后再生成完整底稿。
+
+审计建议：
+1. 对抽样样本执行实质性测试程序
+2. 核实凭证的真实性与完整性
+3. 关注大额交易的审批流程
+4. 检查跨期调整的合理性
+
+结论：
+本次抽样符合审计准则要求，样本具有代表性。建议按照审计程序完成后续工作。
+"""
+            return description.strip()
+
         high_risk = risk_distribution.get("high_risk", 0)
+        medium_risk = risk_distribution.get("medium_risk", 0)
+        low_risk = risk_distribution.get("low_risk", 0)
         anomaly = risk_distribution.get("anomaly", 0)
+        total_risk = high_risk + medium_risk + low_risk + anomaly
 
         description = f"""
 【AI自动生成】
@@ -1318,7 +1415,10 @@ class WorkingPaperGenerator:
 
 风险分析结果：
 - 高风险凭证：{high_risk}笔
+- 中风险凭证：{medium_risk}笔
+- 低风险凭证：{low_risk}笔
 - 异常凭证：{anomaly}笔
+- 合计需关注：{total_risk}笔
 
 审计建议：
 1. 对高风险凭证进行重点审查
@@ -1441,9 +1541,8 @@ class WorkingPaperGenerator:
 
         items = []
         for i, diff in enumerate(differences[:5], 1):
-            items.append(
-                f"{i}. {diff.get('invoice_no', '')}: {', '.join(diff.get('suggestions', ['待核实']))}"
-            )
+            suggestions = ", ".join(diff.get("suggestions", ["待核实"]))
+            items.append(f"{i}. {diff.get('invoice_no', '')}: {suggestions}")
 
         return "\n".join(items)
 
@@ -1453,7 +1552,8 @@ class WorkingPaperGenerator:
             cursor.execute(
                 """
                 INSERT INTO working_papers
-                (id, project_id, paper_type, title, content, ai_description, generated_at, updated_at)
+                (id, project_id, paper_type, title, content,
+                 ai_description, generated_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
@@ -1485,7 +1585,8 @@ class WorkingPaperGenerator:
         with get_db_cursor() as cursor:
             cursor.execute(
                 """
-                SELECT id, project_id, paper_type, title, content, ai_description, generated_at, updated_at
+                SELECT id, project_id, paper_type, title, content,
+                       ai_description, generated_at, updated_at
                 FROM working_papers
                 WHERE id = ?
                 """,
@@ -1525,7 +1626,8 @@ class WorkingPaperGenerator:
         with get_db_cursor() as cursor:
             cursor.execute(
                 """
-                SELECT id, project_id, paper_type, title, content, ai_description, generated_at, updated_at
+                SELECT id, project_id, paper_type, title, content,
+                       ai_description, generated_at, updated_at
                 FROM working_papers
                 WHERE project_id = ?
                 ORDER BY generated_at DESC

@@ -3,17 +3,18 @@
 完整记录每一笔样本的"为什么抽、如何抽、结果如何"
 """
 
+import contextlib
 import json
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from app.core.database import get_db, get_db_cursor
 
 
-class AuditAction(str, Enum):
+class AuditAction(StrEnum):
     """审计动作类型"""
 
     # 项目相关
@@ -109,18 +110,12 @@ class AuditTrail:
                 cursor.execute("SELECT reason FROM audit_trail LIMIT 1")
             except:
                 # 添加缺失字段
-                try:
+                with contextlib.suppress(BaseException):
                     cursor.execute("ALTER TABLE audit_trail ADD COLUMN reason TEXT")
-                except:
-                    pass
-                try:
+                with contextlib.suppress(BaseException):
                     cursor.execute("ALTER TABLE audit_trail ADD COLUMN method TEXT")
-                except:
-                    pass
-                try:
+                with contextlib.suppress(BaseException):
                     cursor.execute("ALTER TABLE audit_trail ADD COLUMN result TEXT")
-                except:
-                    pass
                 get_db().commit()
 
     def record(self, project_id: str, event: AuditEvent) -> str:
@@ -240,8 +235,8 @@ class AuditTrail:
         file_name: str,
         success_count: int,
         fail_count: int,
-        user_id: str,
-        user_name: str,
+        user_id: str = "system",
+        user_name: str = "系统",
     ):
         """
         记录凭证导入

@@ -3,7 +3,7 @@
 """
 
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import duckdb
 
@@ -128,10 +128,8 @@ def init_db():
     """)
 
     # 添加recognition_result列（如果不存在）
-    try:
+    with suppress(BaseException):
         cursor.execute("ALTER TABLE voucher_attachments ADD COLUMN recognition_result TEXT")
-    except:
-        pass  # 列已存在，忽略错误
 
     # 创建附件索引
     cursor.execute("""
@@ -207,21 +205,22 @@ def init_db():
 
         placeholder_id = str(_uuid.uuid4())
         cursor.execute(
-            """INSERT INTO sampling_records (id, project_id, rule_name, rule_type, sample_size, status, created_at)
-               SELECT ?, project_id, '历史数据迁移', 'migration', COUNT(*), 'completed', CURRENT_TIMESTAMP
+            """INSERT INTO sampling_records
+               (id, project_id, rule_name, rule_type, sample_size, status, created_at)
+               SELECT ?, project_id, '历史数据迁移', 'migration',
+                      COUNT(*), 'completed', CURRENT_TIMESTAMP
                FROM samples WHERE record_id IS NULL""",
             [placeholder_id],
         )
         cursor.execute("UPDATE samples SET record_id = ? WHERE record_id IS NULL", [placeholder_id])
         logger.warning(
-            f"Backfilled {null_count} samples with NULL record_id → placeholder record {placeholder_id}"
+            f"Backfilled {null_count} samples with NULL record_id "
+            f"→ placeholder record {placeholder_id}"
         )
         get_db().commit()
 
-    try:
+    with suppress(Exception):
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_samples_record_id ON samples(record_id)")
-    except Exception:
-        pass  # 索引可能已存在
 
     # 风险画像表
     cursor.execute("""
@@ -324,6 +323,12 @@ def init_db():
             completed_at TIMESTAMP
         )
     """)
+
+    # 迁移：为 audit_tasks 添加 title 和 description 列（兼容已有数据库）
+    with suppress(BaseException):
+        cursor.execute("ALTER TABLE audit_tasks ADD COLUMN title VARCHAR DEFAULT ''")
+    with suppress(BaseException):
+        cursor.execute("ALTER TABLE audit_tasks ADD COLUMN description TEXT DEFAULT ''")
 
     # 工作底稿表
     cursor.execute("""
@@ -658,7 +663,8 @@ def init_db():
 
     try:
         cursor.execute(
-            "SELECT name FROM pragma_table_info('sampling_records') WHERE name = 'population_amount'"
+            "SELECT name FROM pragma_table_info('sampling_records') "
+            "WHERE name = 'population_amount'"
         )
         if not cursor.fetchone():
             cursor.execute(
@@ -678,7 +684,8 @@ def init_db():
 
     try:
         cursor.execute(
-            "SELECT name FROM pragma_table_info('sampling_records') WHERE name = 'misstatement_count'"
+            "SELECT name FROM pragma_table_info('sampling_records') "
+            "WHERE name = 'misstatement_count'"
         )
         if not cursor.fetchone():
             cursor.execute(
@@ -689,7 +696,8 @@ def init_db():
 
     try:
         cursor.execute(
-            "SELECT name FROM pragma_table_info('sampling_records') WHERE name = 'total_misstatement_amount'"
+            "SELECT name FROM pragma_table_info('sampling_records') "
+            "WHERE name = 'total_misstatement_amount'"
         )
         if not cursor.fetchone():
             cursor.execute(
@@ -700,7 +708,8 @@ def init_db():
 
     try:
         cursor.execute(
-            "SELECT name FROM pragma_table_info('sampling_records') WHERE name = 'inference_completed'"
+            "SELECT name FROM pragma_table_info('sampling_records') "
+            "WHERE name = 'inference_completed'"
         )
         if not cursor.fetchone():
             cursor.execute(
@@ -711,7 +720,8 @@ def init_db():
 
     try:
         cursor.execute(
-            "SELECT name FROM pragma_table_info('sampling_records') WHERE name = 'inference_conclusion'"
+            "SELECT name FROM pragma_table_info('sampling_records') "
+            "WHERE name = 'inference_conclusion'"
         )
         if not cursor.fetchone():
             cursor.execute("ALTER TABLE sampling_records ADD COLUMN inference_conclusion VARCHAR")
@@ -735,7 +745,8 @@ def init_db():
         )
     """)
     cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_project_risk_overview_project_id ON project_risk_overview(project_id)
+        CREATE INDEX IF NOT EXISTS idx_project_risk_overview_project_id
+        ON project_risk_overview(project_id)
     """)
 
     # 交易对手风险分析表
@@ -758,10 +769,12 @@ def init_db():
         )
     """)
     cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_counterparty_risk_project_id ON counterparty_risk(project_id)
+        CREATE INDEX IF NOT EXISTS idx_counterparty_risk_project_id
+        ON counterparty_risk(project_id)
     """)
     cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_counterparty_risk_name ON counterparty_risk(counterparty_name)
+        CREATE INDEX IF NOT EXISTS idx_counterparty_risk_name
+        ON counterparty_risk(counterparty_name)
     """)
 
     # 时间维度风险分析表
@@ -799,7 +812,8 @@ def init_db():
         )
     """)
     cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_doc_check_voucher_id ON document_completeness_check(voucher_id)
+        CREATE INDEX IF NOT EXISTS idx_doc_check_voucher_id
+        ON document_completeness_check(voucher_id)
     """)
 
     # 凭证风险标签表
@@ -875,7 +889,8 @@ def init_db():
 
     try:
         cursor.execute(
-            "SELECT name FROM pragma_table_info('risk_profiles') WHERE name = 'counterparty_risk_score'"
+            "SELECT name FROM pragma_table_info('risk_profiles') "
+            "WHERE name = 'counterparty_risk_score'"
         )
         if not cursor.fetchone():
             cursor.execute(
@@ -908,7 +923,8 @@ def init_db():
         )
         if not cursor.fetchone():
             cursor.execute(
-                "ALTER TABLE risk_profiles ADD COLUMN updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                "ALTER TABLE risk_profiles ADD COLUMN updated_at "
+                "TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
             )
     except Exception as e:
         logger.warning(f"Migration (risk_profiles.updated_at): {e}")
@@ -942,6 +958,60 @@ def init_db():
             cursor.execute("ALTER TABLE vouchers ADD COLUMN ai_analysis JSON")
     except Exception as e:
         logger.warning(f"Migration (vouchers.ai_analysis): {e}")
+
+    # vouchers 表添加风险缓存时间戳和数据指纹
+    try:
+        cursor.execute(
+            "SELECT name FROM pragma_table_info('vouchers') WHERE name = 'risk_analyzed_at'"
+        )
+        if not cursor.fetchone():
+            cursor.execute("ALTER TABLE vouchers ADD COLUMN risk_analyzed_at TIMESTAMP")
+    except Exception as e:
+        logger.warning(f"Migration (vouchers.risk_analyzed_at): {e}")
+
+    try:
+        cursor.execute(
+            "SELECT name FROM pragma_table_info('vouchers') WHERE name = 'risk_data_hash'"
+        )
+        if not cursor.fetchone():
+            cursor.execute("ALTER TABLE vouchers ADD COLUMN risk_data_hash VARCHAR(64)")
+    except Exception as e:
+        logger.warning(f"Migration (vouchers.risk_data_hash): {e}")
+
+    # sample_ai_test_results表添加风险分数和分析说明字段
+    try:
+        cursor.execute(
+            "SELECT name FROM pragma_table_info('sample_ai_test_results') WHERE name = 'risk_score'"
+        )
+        if not cursor.fetchone():
+            cursor.execute("ALTER TABLE sample_ai_test_results ADD COLUMN risk_score DECIMAL(5, 2)")
+    except Exception as e:
+        logger.warning(f"Migration (sample_ai_test_results.risk_score): {e}")
+
+    try:
+        cursor.execute(
+            "SELECT name FROM pragma_table_info('sample_ai_test_results') "
+            "WHERE name = 'risk_analysis'"
+        )
+        if not cursor.fetchone():
+            cursor.execute("ALTER TABLE sample_ai_test_results ADD COLUMN risk_analysis TEXT")
+    except Exception as e:
+        logger.warning(f"Migration (sample_ai_test_results.risk_analysis): {e}")
+
+    # ==================== 总体风险分析记录 ====================
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS population_risk_analyses (
+            id VARCHAR PRIMARY KEY,
+            project_id VARCHAR,
+            voucher_count INTEGER,
+            status VARCHAR DEFAULT 'processing',
+            result_json JSON,
+            error_message TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            completed_at TIMESTAMP
+        )
+    """)
 
     # ==================== AI调用日志与用量统计 ====================
 
@@ -1006,7 +1076,8 @@ def init_db():
         )
     """)
     cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_ai_usage_period ON ai_usage_summary(period_type, period_value)
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_period
+        ON ai_usage_summary(period_type, period_value)
     """)
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_ai_usage_provider ON ai_usage_summary(provider)

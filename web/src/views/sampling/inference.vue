@@ -241,6 +241,7 @@ const loadSummaries = async () => {
     summaries.value = data || []
   } catch (error) {
     console.error('加载摘要失败:', error)
+    ElMessage.error('加载推断摘要失败')
   }
 }
 
@@ -248,16 +249,19 @@ const loadSummary = async () => {
   if (!selectedRecordId.value) return
 
   const projectId = localStorage.getItem('currentProjectId')
+  if (!projectId) return
 
   try {
-    // 加载错报列表
+    // 获取当前记录下的样本，再筛选出对应的错报
+    const recordDetail = await samplingApi.getRecordDetail(projectId, selectedRecordId.value)
+    const sampleIds = (recordDetail.samples || []).map(s => s.id)
+
     const data = await samplingApi.getMisstatements(projectId)
-    misstatements.value = (data || []).filter(m => {
-      // 这里应该根据record_id过滤，但API目前不支持
-      return true
-    })
+    // 只保留属于当前记录的样本错报
+    misstatements.value = (data || []).filter(m => sampleIds.includes(m.sample_id))
   } catch (error) {
     console.error('加载错报失败:', error)
+    ElMessage.error('加载错报数据失败')
   }
 }
 

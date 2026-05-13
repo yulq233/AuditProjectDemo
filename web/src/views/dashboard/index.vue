@@ -181,9 +181,23 @@ const pendingTasks = ref([])
 const loadDashboard = async () => {
   await withLoading(async () => {
     try {
-      const projectRes = await projectApi.getList({ page: 1, page_size: 5 })
+      const [projectRes, statsRes] = await Promise.all([
+        projectApi.getList({ page: 1, page_size: 5 }),
+        projectApi.getDashboardStats()
+      ])
       recentProjects.value = projectRes.items || []
-      stats.value.projectCount = projectRes.total || 0
+      stats.value.projectCount = statsRes.project_count || 0
+      stats.value.voucherCount = statsRes.voucher_count || 0
+      stats.value.sampleCount = statsRes.sample_count || 0
+      stats.value.alertCount = statsRes.alert_count || 0
+    } catch (error) {
+      console.error(error)
+    }
+
+    // 加载待办任务
+    try {
+      const taskRes = await taskApi.getList('', { status: 'assigned', page_size: 10 })
+      pendingTasks.value = taskRes.items || taskRes || []
     } catch (error) {
       console.error(error)
     }
