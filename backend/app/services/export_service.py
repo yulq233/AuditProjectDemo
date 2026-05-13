@@ -56,7 +56,7 @@ class ExcelExporter:
             # 获取项目信息
             cursor.execute("SELECT name FROM projects WHERE id = ?", [project_id])
             project_row = cursor.fetchone()
-            project_name = project_row[0] if project_row else "未知项目"
+            project_row[0] if project_row else "未知项目"
 
             # 构建查询
             query = """
@@ -89,19 +89,6 @@ class ExcelExporter:
             rows = cursor.fetchall()
 
         # 创建 DataFrame
-        columns = [
-            "凭证编号",
-            "凭证日期",
-            "金额",
-            "科目代码",
-            "科目名称",
-            "摘要",
-            "交易对手",
-            "风险分数",
-            "抽取原因",
-            "规则名称",
-            "抽取时间",
-        ]
 
         data = []
         for row in rows:
@@ -130,11 +117,10 @@ class ExcelExporter:
             df.to_excel(writer, sheet_name="抽凭结果", index=False)
 
             # 获取工作簿和工作表
-            workbook = writer.book
             worksheet = writer.sheets["抽凭结果"]
 
             # 设置样式
-            header_font = self.styles["Font"](bold=True, size=11)
+            self.styles["Font"](bold=True, size=11)
             header_fill = self.styles["PatternFill"](
                 start_color="4472C4", end_color="4472C4", fill_type="solid"
             )

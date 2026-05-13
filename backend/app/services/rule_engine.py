@@ -2,56 +2,60 @@
 抽凭规则引擎
 支持规则组合、条件判断、执行日志
 """
+
+import uuid
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum
-import json
-import uuid
+from enum import StrEnum
+from typing import Any
 
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
 
 
-class RuleType(str, Enum):
+class RuleType(StrEnum):
     """规则类型"""
-    RANDOM = "random"          # 随机抽样
-    AMOUNT = "amount"          # 金额抽样
-    SUBJECT = "subject"        # 科目抽样
-    DATE = "date"              # 日期抽样
-    COMPOSITE = "composite"    # 组合规则
-    AI = "ai"                  # AI智能抽样
+
+    RANDOM = "random"  # 随机抽样
+    AMOUNT = "amount"  # 金额抽样
+    SUBJECT = "subject"  # 科目抽样
+    DATE = "date"  # 日期抽样
+    COMPOSITE = "composite"  # 组合规则
+    AI = "ai"  # AI智能抽样
 
 
-class LogicalOperator(str, Enum):
+class LogicalOperator(StrEnum):
     """逻辑运算符"""
+
     AND = "and"
     OR = "or"
     NOT = "not"
 
 
-class ComparisonOperator(str, Enum):
+class ComparisonOperator(StrEnum):
     """比较运算符"""
-    EQ = "=="          # 等于
-    NE = "!="          # 不等于
-    GT = ">"           # 大于
-    GE = ">="          # 大于等于
-    LT = "<"           # 小于
-    LE = "<="          # 小于等于
-    IN = "in"          # 包含
+
+    EQ = "=="  # 等于
+    NE = "!="  # 不等于
+    GT = ">"  # 大于
+    GE = ">="  # 大于等于
+    LT = "<"  # 小于
+    LE = "<="  # 小于等于
+    IN = "in"  # 包含
     NOT_IN = "not_in"  # 不包含
-    LIKE = "like"      # 模糊匹配
+    LIKE = "like"  # 模糊匹配
     BETWEEN = "between"  # 区间
 
 
 @dataclass
 class RuleCondition:
     """规则条件"""
-    field: str                    # 字段名
-    operator: ComparisonOperator  # 比较运算符
-    value: Any                    # 比较值
 
-    def evaluate(self, data: Dict[str, Any]) -> bool:
+    field: str  # 字段名
+    operator: ComparisonOperator  # 比较运算符
+    value: Any  # 比较值
+
+    def evaluate(self, data: dict[str, Any]) -> bool:
         """评估条件"""
         field_value = data.get(self.field)
 
@@ -95,14 +99,15 @@ class RuleCondition:
 @dataclass
 class RuleResult:
     """规则执行结果"""
+
     rule_id: str
     rule_name: str
     matched_count: int
     total_count: int
-    sample_ids: List[str]
+    sample_ids: list[str]
     execution_time: float
-    details: Dict[str, Any] = field(default_factory=dict)
-    error: Optional[str] = None
+    details: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None
 
 
 class BaseRule(ABC):
@@ -112,11 +117,11 @@ class BaseRule(ABC):
         self.rule_id = rule_id
         self.name = name
         self.rule_type = rule_type
-        self.conditions: List[RuleCondition] = []
+        self.conditions: list[RuleCondition] = []
         self.is_active = True
 
     @abstractmethod
-    def evaluate(self, vouchers: List[Dict[str, Any]]) -> List[str]:
+    def evaluate(self, vouchers: list[dict[str, Any]]) -> list[str]:
         """评估规则，返回匹配的凭证ID列表"""
         pass
 
@@ -124,7 +129,7 @@ class BaseRule(ABC):
         """添加条件"""
         self.conditions.append(condition)
 
-    def check_conditions(self, voucher: Dict[str, Any]) -> bool:
+    def check_conditions(self, voucher: dict[str, Any]) -> bool:
         """检查所有条件（AND逻辑）"""
         if not self.conditions:
             return True
@@ -135,17 +140,13 @@ class RandomSamplingRule(BaseRule):
     """随机抽样规则"""
 
     def __init__(
-        self,
-        rule_id: str,
-        name: str,
-        percentage: float = 10,
-        sample_size: Optional[int] = None
+        self, rule_id: str, name: str, percentage: float = 10, sample_size: int | None = None
     ):
         super().__init__(rule_id, name, RuleType.RANDOM)
         self.percentage = percentage
         self.sample_size = sample_size
 
-    def evaluate(self, vouchers: List[Dict[str, Any]]) -> List[str]:
+    def evaluate(self, vouchers: list[dict[str, Any]]) -> list[str]:
         """随机抽取"""
         import random
 
@@ -171,10 +172,10 @@ class AmountSamplingRule(BaseRule):
         self,
         rule_id: str,
         name: str,
-        min_amount: Optional[float] = None,
-        max_amount: Optional[float] = None,
+        min_amount: float | None = None,
+        max_amount: float | None = None,
         percentage: float = 100,
-        top_n: Optional[int] = None
+        top_n: int | None = None,
     ):
         super().__init__(rule_id, name, RuleType.AMOUNT)
         self.min_amount = min_amount
@@ -182,7 +183,7 @@ class AmountSamplingRule(BaseRule):
         self.percentage = percentage
         self.top_n = top_n
 
-    def evaluate(self, vouchers: List[Dict[str, Any]]) -> List[str]:
+    def evaluate(self, vouchers: list[dict[str, Any]]) -> list[str]:
         """按金额抽取"""
         # 先应用条件筛选
         filtered = [v for v in vouchers if self.check_conditions(v)]
@@ -199,7 +200,7 @@ class AmountSamplingRule(BaseRule):
 
         # 取前N条或按比例
         if self.top_n:
-            result = filtered[:self.top_n]
+            result = filtered[: self.top_n]
         else:
             n = max(1, int(len(filtered) * self.percentage / 100))
             result = filtered[:n]
@@ -210,18 +211,12 @@ class AmountSamplingRule(BaseRule):
 class SubjectSamplingRule(BaseRule):
     """科目抽样规则"""
 
-    def __init__(
-        self,
-        rule_id: str,
-        name: str,
-        subject_codes: List[str],
-        percentage: float = 100
-    ):
+    def __init__(self, rule_id: str, name: str, subject_codes: list[str], percentage: float = 100):
         super().__init__(rule_id, name, RuleType.SUBJECT)
         self.subject_codes = subject_codes
         self.percentage = percentage
 
-    def evaluate(self, vouchers: List[Dict[str, Any]]) -> List[str]:
+    def evaluate(self, vouchers: list[dict[str, Any]]) -> list[str]:
         """按科目抽取"""
         import random
 
@@ -241,20 +236,13 @@ class SubjectSamplingRule(BaseRule):
 class DateSamplingRule(BaseRule):
     """日期抽样规则"""
 
-    def __init__(
-        self,
-        rule_id: str,
-        name: str,
-        start_date,
-        end_date,
-        percentage: float = 100
-    ):
+    def __init__(self, rule_id: str, name: str, start_date, end_date, percentage: float = 100):
         super().__init__(rule_id, name, RuleType.DATE)
         self.start_date = start_date
         self.end_date = end_date
         self.percentage = percentage
 
-    def evaluate(self, vouchers: List[Dict[str, Any]]) -> List[str]:
+    def evaluate(self, vouchers: list[dict[str, Any]]) -> list[str]:
         """按日期范围抽取"""
         import random
 
@@ -263,9 +251,9 @@ class DateSamplingRule(BaseRule):
 
         # 按日期筛选
         filtered = [
-            v for v in filtered
-            if v.get("voucher_date")
-            and self.start_date <= v["voucher_date"] <= self.end_date
+            v
+            for v in filtered
+            if v.get("voucher_date") and self.start_date <= v["voucher_date"] <= self.end_date
         ]
 
         # 按比例抽取
@@ -278,21 +266,16 @@ class DateSamplingRule(BaseRule):
 class CompositeRule(BaseRule):
     """组合规则"""
 
-    def __init__(
-        self,
-        rule_id: str,
-        name: str,
-        operator: LogicalOperator = LogicalOperator.AND
-    ):
+    def __init__(self, rule_id: str, name: str, operator: LogicalOperator = LogicalOperator.AND):
         super().__init__(rule_id, name, RuleType.COMPOSITE)
         self.operator = operator
-        self.sub_rules: List[BaseRule] = []
+        self.sub_rules: list[BaseRule] = []
 
     def add_rule(self, rule: BaseRule):
         """添加子规则"""
         self.sub_rules.append(rule)
 
-    def evaluate(self, vouchers: List[Dict[str, Any]]) -> List[str]:
+    def evaluate(self, vouchers: list[dict[str, Any]]) -> list[str]:
         """组合评估"""
         if not self.sub_rules:
             return [v["id"] for v in vouchers]
@@ -320,8 +303,8 @@ class RuleEngine:
     MAX_LOG_ENTRIES = 1000
 
     def __init__(self):
-        self.rules: Dict[str, BaseRule] = {}
-        self.execution_logs: List[Dict[str, Any]] = []
+        self.rules: dict[str, BaseRule] = {}
+        self.execution_logs: list[dict[str, Any]] = []
 
     def register_rule(self, rule: BaseRule):
         """注册规则"""
@@ -333,10 +316,7 @@ class RuleEngine:
             del self.rules[rule_id]
 
     def execute(
-        self,
-        rule_id: str,
-        vouchers: List[Dict[str, Any]],
-        save_log: bool = True
+        self, rule_id: str, vouchers: list[dict[str, Any]], save_log: bool = True
     ) -> RuleResult:
         """执行规则"""
         import time
@@ -351,7 +331,7 @@ class RuleEngine:
                 total_count=len(vouchers),
                 sample_ids=[],
                 execution_time=0,
-                error=f"规则不存在: {rule_id}"
+                error=f"规则不存在: {rule_id}",
             )
 
         rule = self.rules[rule_id]
@@ -366,7 +346,7 @@ class RuleEngine:
                 matched_count=len(matched_ids),
                 total_count=len(vouchers),
                 sample_ids=matched_ids,
-                execution_time=execution_time
+                execution_time=execution_time,
             )
 
             if save_log:
@@ -384,7 +364,7 @@ class RuleEngine:
                 total_count=len(vouchers),
                 sample_ids=[],
                 execution_time=execution_time,
-                error=str(e)
+                error=str(e),
             )
 
             if save_log:
@@ -394,9 +374,9 @@ class RuleEngine:
 
     def execute_batch(
         self,
-        rule_ids: List[str],
-        vouchers: List[Dict[str, Any]],
-        operator: LogicalOperator = LogicalOperator.OR
+        rule_ids: list[str],
+        vouchers: list[dict[str, Any]],
+        operator: LogicalOperator = LogicalOperator.OR,
     ) -> RuleResult:
         """批量执行规则并合并结果"""
         import time
@@ -425,7 +405,7 @@ class RuleEngine:
             total_count=len(vouchers),
             sample_ids=list(final_matched),
             execution_time=execution_time,
-            details={"rule_results": [r.__dict__ for r in all_results]}
+            details={"rule_results": [r.__dict__ for r in all_results]},
         )
 
     def _log_execution(self, result: RuleResult):
@@ -438,18 +418,18 @@ class RuleEngine:
             "total_count": result.total_count,
             "execution_time": result.execution_time,
             "error": result.error,
-            "timestamp": datetime.now().isoformat()
+            "timestamp": datetime.now().isoformat(),
         }
         self.execution_logs.append(log_entry)
 
         # Evict old entries if exceeding max size (circular buffer behavior)
         if len(self.execution_logs) > self.MAX_LOG_ENTRIES:
-            self.execution_logs = self.execution_logs[-self.MAX_LOG_ENTRIES:]
+            self.execution_logs = self.execution_logs[-self.MAX_LOG_ENTRIES :]
 
         # 同时保存到数据库
         self._save_log_to_db(log_entry)
 
-    def _save_log_to_db(self, log: Dict[str, Any]):
+    def _save_log_to_db(self, log: dict[str, Any]):
         """保存日志到数据库"""
         try:
             with get_db_cursor() as cursor:
@@ -470,7 +450,8 @@ class RuleEngine:
                 cursor.execute(
                     """
                     INSERT INTO rule_execution_logs
-                    (id, rule_id, rule_name, matched_count, total_count, execution_time, error, timestamp)
+                    (id, rule_id, rule_name, matched_count, total_count,
+                     execution_time, error, timestamp)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
@@ -481,14 +462,14 @@ class RuleEngine:
                         log["total_count"],
                         log["execution_time"],
                         log["error"],
-                        log["timestamp"]
-                    ]
+                        log["timestamp"],
+                    ],
                 )
                 get_db().commit()
         except Exception as e:
             print(f"保存日志失败: {e}")
 
-    def get_logs(self, rule_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+    def get_logs(self, rule_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         """获取执行日志"""
         try:
             with get_db_cursor() as cursor:
@@ -502,7 +483,7 @@ class RuleEngine:
                         ORDER BY timestamp DESC
                         LIMIT ?
                         """,
-                        [rule_id, limit]
+                        [rule_id, limit],
                     )
                 else:
                     cursor.execute(
@@ -513,7 +494,7 @@ class RuleEngine:
                         ORDER BY timestamp DESC
                         LIMIT ?
                         """,
-                        [limit]
+                        [limit],
                     )
 
                 rows = cursor.fetchall()
@@ -527,7 +508,7 @@ class RuleEngine:
                         "total_count": row[4],
                         "execution_time": row[5],
                         "error": row[6],
-                        "timestamp": row[7]
+                        "timestamp": row[7],
                     }
                     for row in rows
                 ]
@@ -541,7 +522,7 @@ class RuleFactory:
     """规则工厂"""
 
     @staticmethod
-    def create_from_config(config: Dict[str, Any]) -> BaseRule:
+    def create_from_config(config: dict[str, Any]) -> BaseRule:
         """从配置创建规则"""
         rule_type = config.get("rule_type")
         rule_id = config.get("id", str(uuid.uuid4()))
@@ -553,7 +534,7 @@ class RuleFactory:
                 rule_id=rule_id,
                 name=name,
                 percentage=rule_config.get("percentage", 10),
-                sample_size=rule_config.get("sample_size")
+                sample_size=rule_config.get("sample_size"),
             )
 
         elif rule_type == RuleType.AMOUNT.value:
@@ -563,7 +544,7 @@ class RuleFactory:
                 min_amount=rule_config.get("min_amount"),
                 max_amount=rule_config.get("max_amount"),
                 percentage=rule_config.get("percentage", 100),
-                top_n=rule_config.get("top_n")
+                top_n=rule_config.get("top_n"),
             )
 
         elif rule_type == RuleType.SUBJECT.value:
@@ -571,7 +552,7 @@ class RuleFactory:
                 rule_id=rule_id,
                 name=name,
                 subject_codes=rule_config.get("subject_codes", []),
-                percentage=rule_config.get("percentage", 100)
+                percentage=rule_config.get("percentage", 100),
             )
 
         elif rule_type == RuleType.DATE.value:
@@ -580,14 +561,14 @@ class RuleFactory:
                 name=name,
                 start_date=rule_config.get("start_date"),
                 end_date=rule_config.get("end_date"),
-                percentage=rule_config.get("percentage", 100)
+                percentage=rule_config.get("percentage", 100),
             )
 
         elif rule_type == RuleType.COMPOSITE.value:
             rule = CompositeRule(
                 rule_id=rule_id,
                 name=name,
-                operator=LogicalOperator(rule_config.get("operator", "and"))
+                operator=LogicalOperator(rule_config.get("operator", "and")),
             )
 
             # 添加子规则

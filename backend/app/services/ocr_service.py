@@ -2,48 +2,49 @@
 OCR服务
 支持PaddleOCR和EasyOCR
 """
+
+import json
 import os
 import re
-import json
-import hashlib
-from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass, field
-from datetime import datetime
 import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any
 
 from app.core.config import settings
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
 
 
 @dataclass
 class OCRResult:
     """OCR识别结果"""
-    voucher_no: Optional[str] = None
-    voucher_date: Optional[str] = None
-    amount: Optional[float] = None
-    counterparty: Optional[str] = None
-    description: Optional[str] = None
-    signatures: List[Dict[str, Any]] = field(default_factory=list)
-    raw_text: List[Dict[str, Any]] = field(default_factory=list)
+
+    voucher_no: str | None = None
+    voucher_date: str | None = None
+    amount: float | None = None
+    counterparty: str | None = None
+    description: str | None = None
+    signatures: list[dict[str, Any]] = field(default_factory=list)
+    raw_text: list[dict[str, Any]] = field(default_factory=list)
     confidence: float = 0.0
     provider: str = ""
-    raw_result: Dict[str, Any] = field(default_factory=dict)
+    raw_result: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class TextBlock:
     """文本块"""
+
     text: str
     confidence: float
-    bbox: List[List[int]]  # 四个角坐标 [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
+    bbox: list[list[int]]  # 四个角坐标 [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
 
 
 class OCRBackend(ABC):
     """OCR后端基类"""
 
     @abstractmethod
-    def recognize(self, image_path: str) -> List[TextBlock]:
+    def recognize(self, image_path: str) -> list[TextBlock]:
         """识别图片中的文字"""
         pass
 
@@ -67,17 +68,15 @@ class PaddleOCRBackend(OCRBackend):
         if self._ocr is None:
             try:
                 from paddleocr import PaddleOCR
+
                 self._ocr = PaddleOCR(
-                    use_angle_cls=True,
-                    lang=self.lang,
-                    use_gpu=self.use_gpu,
-                    show_log=False
+                    use_angle_cls=True, lang=self.lang, use_gpu=self.use_gpu, show_log=False
                 )
             except ImportError:
-                raise RuntimeError("请安装PaddleOCR: pip install paddleocr paddlepaddle")
+                raise RuntimeError("请安装PaddleOCR: pip install paddleocr paddlepaddle") from None
         return self._ocr
 
-    def recognize(self, image_path: str) -> List[TextBlock]:
+    def recognize(self, image_path: str) -> list[TextBlock]:
         """识别图片中的文字"""
         result = self.ocr.ocr(image_path, cls=True)
 
@@ -88,18 +87,21 @@ class PaddleOCRBackend(OCRBackend):
                 text = item[1][0]
                 confidence = item[1][1]
 
-                blocks.append(TextBlock(
-                    text=text,
-                    confidence=confidence,
-                    bbox=[[int(p[0]), int(p[1])] for p in bbox]
-                ))
+                blocks.append(
+                    TextBlock(
+                        text=text,
+                        confidence=confidence,
+                        bbox=[[int(p[0]), int(p[1])] for p in bbox],
+                    )
+                )
 
         return blocks
 
     def is_available(self) -> bool:
         """检查PaddleOCR是否可用"""
         try:
-            import paddleocr
+            import paddleocr  # noqa: F401
+
             return True
         except ImportError:
             return False
@@ -108,7 +110,7 @@ class PaddleOCRBackend(OCRBackend):
 class EasyOCRBackend(OCRBackend):
     """EasyOCR后端"""
 
-    def __init__(self, lang: List[str] = None, use_gpu: bool = False):
+    def __init__(self, lang: list[str] = None, use_gpu: bool = False):
         self.lang = lang or ["ch_sim", "en"]
         self.use_gpu = use_gpu
         self._reader = None
@@ -119,12 +121,13 @@ class EasyOCRBackend(OCRBackend):
         if self._reader is None:
             try:
                 import easyocr
+
                 self._reader = easyocr.Reader(self.lang, gpu=self.use_gpu)
             except ImportError:
-                raise RuntimeError("请安装EasyOCR: pip install easyocr")
+                raise RuntimeError("请安装EasyOCR: pip install easyocr") from None
         return self._reader
 
-    def recognize(self, image_path: str) -> List[TextBlock]:
+    def recognize(self, image_path: str) -> list[TextBlock]:
         """识别图片中的文字"""
         result = self.reader.readtext(image_path)
 
@@ -134,18 +137,19 @@ class EasyOCRBackend(OCRBackend):
             text = item[1]
             confidence = item[2]
 
-            blocks.append(TextBlock(
-                text=text,
-                confidence=confidence,
-                bbox=[[int(p[0]), int(p[1])] for p in bbox]
-            ))
+            blocks.append(
+                TextBlock(
+                    text=text, confidence=confidence, bbox=[[int(p[0]), int(p[1])] for p in bbox]
+                )
+            )
 
         return blocks
 
     def is_available(self) -> bool:
         """检查EasyOCR是否可用"""
         try:
-            import easyocr
+            import easyocr  # noqa: F401
+
             return True
         except ImportError:
             return False
@@ -154,7 +158,7 @@ class EasyOCRBackend(OCRBackend):
 class MockOCRBackend(OCRBackend):
     """模拟OCR后端（用于测试）"""
 
-    def recognize(self, image_path: str) -> List[TextBlock]:
+    def recognize(self, image_path: str) -> list[TextBlock]:
         """返回模拟数据"""
         return [
             TextBlock(text="记-001", confidence=0.95, bbox=[]),
@@ -171,27 +175,27 @@ class FieldExtractor:
 
     # 凭证号正则
     VOUCHER_NO_PATTERNS = [
-        r'记[—\-]?(\d+)',
-        r'凭证[号]?[：:]\s*(\d+)',
-        r'[Nn]o[．.:：]\s*(\d+)',
-        r'(\d{4,})',
+        r"记[—\-]?(\d+)",
+        r"凭证[号]?[：:]\s*(\d+)",
+        r"[Nn]o[．.:：]\s*(\d+)",
+        r"(\d{4,})",
     ]
 
     # 日期正则
     DATE_PATTERNS = [
-        r'(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日]?)',
-        r'(\d{1,2}[-/]\d{1,2}[-/]\d{4})',
+        r"(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日]?)",
+        r"(\d{1,2}[-/]\d{1,2}[-/]\d{4})",
     ]
 
     # 金额正则
     AMOUNT_PATTERNS = [
-        r'[¥￥]?\s*([\d,]+\.?\d*)',
-        r'金额[：:]\s*([\d,]+\.?\d*)',
-        r'大写[：:]\s*(.+?)(?=\s|$)',
+        r"[¥￥]?\s*([\d,]+\.?\d*)",
+        r"金额[：:]\s*([\d,]+\.?\d*)",
+        r"大写[：:]\s*(.+?)(?=\s|$)",
     ]
 
     @classmethod
-    def extract_voucher_no(cls, text_blocks: List[TextBlock]) -> Optional[str]:
+    def extract_voucher_no(cls, text_blocks: list[TextBlock]) -> str | None:
         """提取凭证号"""
         for block in text_blocks:
             for pattern in cls.VOUCHER_NO_PATTERNS:
@@ -201,7 +205,7 @@ class FieldExtractor:
         return None
 
     @classmethod
-    def extract_date(cls, text_blocks: List[TextBlock]) -> Optional[str]:
+    def extract_date(cls, text_blocks: list[TextBlock]) -> str | None:
         """提取日期"""
         for block in text_blocks:
             for pattern in cls.DATE_PATTERNS:
@@ -209,13 +213,13 @@ class FieldExtractor:
                 if match:
                     date_str = match.group(1)
                     # 标准化日期格式
-                    date_str = date_str.replace('年', '-').replace('月', '-').replace('日', '')
-                    date_str = date_str.replace('/', '-')
+                    date_str = date_str.replace("年", "-").replace("月", "-").replace("日", "")
+                    date_str = date_str.replace("/", "-")
                     return date_str
         return None
 
     @classmethod
-    def extract_amount(cls, text_blocks: List[TextBlock]) -> Optional[float]:
+    def extract_amount(cls, text_blocks: list[TextBlock]) -> float | None:
         """提取金额"""
         amounts = []
         for block in text_blocks:
@@ -223,7 +227,7 @@ class FieldExtractor:
                 match = re.search(pattern, block.text)
                 if match:
                     try:
-                        amount_str = match.group(1).replace(',', '')
+                        amount_str = match.group(1).replace(",", "")
                         amount = float(amount_str)
                         if amount > 0:
                             amounts.append((amount, block.confidence))
@@ -238,10 +242,10 @@ class FieldExtractor:
         return None
 
     @classmethod
-    def extract_counterparty(cls, text_blocks: List[TextBlock]) -> Optional[str]:
+    def extract_counterparty(cls, text_blocks: list[TextBlock]) -> str | None:
         """提取交易对手"""
         # 常见关键词
-        keywords = ['公司', '有限', '集团', '银行', '供应商', '客户', '单位']
+        keywords = ["公司", "有限", "集团", "银行", "供应商", "客户", "单位"]
 
         for block in text_blocks:
             text = block.text
@@ -251,10 +255,10 @@ class FieldExtractor:
         return None
 
     @classmethod
-    def extract_description(cls, text_blocks: List[TextBlock]) -> Optional[str]:
+    def extract_description(cls, text_blocks: list[TextBlock]) -> str | None:
         """提取摘要"""
         # 通常摘要包含特定关键词
-        keywords = ['摘要', '事由', '用途', '内容', '说明']
+        keywords = ["摘要", "事由", "用途", "内容", "说明"]
 
         for i, block in enumerate(text_blocks):
             text = block.text
@@ -263,7 +267,7 @@ class FieldExtractor:
                     # 返回关键词后的内容或下一个文本块
                     idx = text.find(kw) + len(kw)
                     if idx < len(text):
-                        return text[idx:].strip('：: ')
+                        return text[idx:].strip("：: ")
                     elif i + 1 < len(text_blocks):
                         return text_blocks[i + 1].text
 
@@ -300,7 +304,7 @@ class OCRService:
         """
         try:
             import cv2
-            import numpy as np
+            import numpy as np  # noqa: F401
 
             # 读取图片
             img = cv2.imread(image_path)
@@ -318,7 +322,7 @@ class OCRService:
             enhanced = clahe.apply(denoised)
 
             # 保存处理后的图片
-            processed_path = image_path.replace('.', '_processed.')
+            processed_path = image_path.replace(".", "_processed.")
             cv2.imwrite(processed_path, enhanced)
 
             return processed_path
@@ -335,10 +339,7 @@ class OCRService:
             raise FileNotFoundError(f"图片不存在: {image_path}")
 
         # 预处理
-        if preprocess:
-            processed_path = self.preprocess_image(image_path)
-        else:
-            processed_path = image_path
+        processed_path = self.preprocess_image(image_path) if preprocess else image_path
 
         # OCR识别
         text_blocks = self.backend.recognize(processed_path)
@@ -358,12 +359,7 @@ class OCRService:
 
         # 构建原始文本
         raw_text = [
-            {
-                "text": b.text,
-                "confidence": b.confidence,
-                "bbox": b.bbox
-            }
-            for b in text_blocks
+            {"text": b.text, "confidence": b.confidence, "bbox": b.bbox} for b in text_blocks
         ]
 
         return OCRResult(
@@ -374,7 +370,7 @@ class OCRService:
             description=description,
             raw_text=raw_text,
             confidence=avg_confidence,
-            provider=self.provider
+            provider=self.provider,
         )
 
     def save_result(self, voucher_id: str, result: OCRResult) -> str:
@@ -383,10 +379,7 @@ class OCRService:
 
         with get_db_cursor() as cursor:
             # 检查是否已有结果
-            cursor.execute(
-                "SELECT id FROM voucher_ocr_results WHERE voucher_id = ?",
-                [voucher_id]
-            )
+            cursor.execute("SELECT id FROM voucher_ocr_results WHERE voucher_id = ?", [voucher_id])
             existing = cursor.fetchone()
 
             if existing:
@@ -415,8 +408,8 @@ class OCRService:
                         json.dumps(result.raw_text, ensure_ascii=False),
                         result.confidence,
                         json.dumps(result.raw_result, ensure_ascii=False),
-                        voucher_id
-                    ]
+                        voucher_id,
+                    ],
                 )
                 result_id = existing[0]
             else:
@@ -439,15 +432,15 @@ class OCRService:
                         result.description,
                         json.dumps(result.raw_text, ensure_ascii=False),
                         result.confidence,
-                        json.dumps(result.raw_result, ensure_ascii=False)
-                    ]
+                        json.dumps(result.raw_result, ensure_ascii=False),
+                    ],
                 )
 
             get_db().commit()
 
         return result_id
 
-    def get_cached_result(self, voucher_id: str) -> Optional[OCRResult]:
+    def get_cached_result(self, voucher_id: str) -> OCRResult | None:
         """获取缓存的OCR结果"""
         with get_db_cursor() as cursor:
             cursor.execute(
@@ -457,7 +450,7 @@ class OCRService:
                 FROM voucher_ocr_results
                 WHERE voucher_id = ?
                 """,
-                [voucher_id]
+                [voucher_id],
             )
             row = cursor.fetchone()
 
@@ -473,7 +466,7 @@ class OCRService:
                 raw_text=json.loads(row[5]) if isinstance(row[5], str) else row[5],
                 confidence=float(row[6]) if row[6] else 0.0,
                 provider=row[7],
-                raw_result=json.loads(row[8]) if isinstance(row[8], str) else row[8]
+                raw_result=json.loads(row[8]) if isinstance(row[8], str) else row[8],
             )
 
     def is_available(self) -> bool:

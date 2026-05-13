@@ -12,14 +12,16 @@ router = APIRouter()
 
 class CrawlStartRequest(BaseModel):
     """启动爬虫请求"""
+
     project_id: str
-    platform: str = 'mock_platform'
+    platform: str = "mock_platform"
     count: int = 100
     year: int = 2024
 
 
 class CrawlTaskResponse(BaseModel):
     """爬虫任务响应"""
+
     id: str
     project_id: str
     platform: str
@@ -33,6 +35,7 @@ class CrawlTaskResponse(BaseModel):
 
 class PlatformResponse(BaseModel):
     """平台信息响应"""
+
     id: str
     name: str
     description: str
@@ -47,10 +50,7 @@ async def get_platforms():
 
 
 @router.post("/start", response_model=CrawlTaskResponse)
-async def start_crawler(
-    request: CrawlStartRequest,
-    background_tasks: BackgroundTasks
-):
+async def start_crawler(request: CrawlStartRequest, background_tasks: BackgroundTasks):
     """
     启动爬虫任务
 
@@ -61,9 +61,7 @@ async def start_crawler(
     """
     # 创建任务
     task_id = crawler_service.create_task(
-        project_id=request.project_id,
-        platform=request.platform,
-        count=request.count
+        project_id=request.project_id, platform=request.platform, count=request.count
     )
 
     # 启动后台爬取任务
@@ -72,7 +70,7 @@ async def start_crawler(
         project_id=request.project_id,
         platform=request.platform,
         count=request.count,
-        year=request.year
+        year=request.year,
     )
 
     # 返回初始状态
@@ -104,7 +102,7 @@ async def stop_crawler(task_id: str):
     if not status:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    if status['status'] not in ['pending', 'running']:
+    if status["status"] not in ["pending", "running"]:
         raise HTTPException(status_code=400, detail="任务已完成，无法停止")
 
     crawler_service.stop_task(task_id)

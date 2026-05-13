@@ -3,6 +3,7 @@
 实现预算超标、审批流程、连号发票、周末大额交易等合规规则检查
 """
 
+import contextlib
 import re
 import uuid
 from collections.abc import Callable
@@ -533,7 +534,10 @@ class ComplianceChecker:
                         rule_name="连号发票",
                         rule_description="存在连续编号的发票",
                         severity=ComplianceSeverity.MEDIUM,
-                        alert_message=f"凭证{invoice_numbers[i]['voucher_no']}与{invoice_numbers[i - 1]['voucher_no']}编号连续",
+                        alert_message=(
+                            f"凭证{invoice_numbers[i]['voucher_no']}"
+                            f"与{invoice_numbers[i - 1]['voucher_no']}编号连续"
+                        ),
                         details={
                             "current": invoice_numbers[i]["voucher_no"],
                             "previous": invoice_numbers[i - 1]["voucher_no"],
@@ -649,7 +653,10 @@ class ComplianceChecker:
                         rule_name="金额异常",
                         rule_description="金额存在异常特征",
                         severity=ComplianceSeverity.MEDIUM,
-                        alert_message=f"凭证{v['voucher_no']}金额{format_amount(amount)}元存在异常：{', '.join(anomalies)}",
+                        alert_message=(
+                            f"凭证{v['voucher_no']}金额{format_amount(amount)}"
+                            f"元存在异常：{', '.join(anomalies)}"
+                        ),
                         details={"amount": amount, "anomalies": anomalies},
                     )
                 )
@@ -799,10 +806,8 @@ class ComplianceChecker:
             attach_amount = None
             raw_amount = recog.get("amount")
             if raw_amount:
-                try:
+                with contextlib.suppress(ValueError, TypeError):
                     attach_amount = float(str(raw_amount).replace(",", "").replace(" ", ""))
-                except (ValueError, TypeError):
-                    pass
 
             if not attach_amount or attach_amount <= 0:
                 continue
@@ -830,7 +835,11 @@ class ComplianceChecker:
                         rule_name="附件金额不符",
                         rule_description="附件识别金额与凭证金额不一致",
                         severity=ComplianceSeverity.HIGH,
-                        alert_message=f"凭证{v['voucher_no']}金额{voucher_amount:,.2f}元，附件识别金额{attach_amount:,.2f}元，差异{diff_ratio * 100:.1f}%",
+                        alert_message=(
+                            f"凭证{v['voucher_no']}金额{voucher_amount:,.2f}元，"
+                            f"附件识别金额{attach_amount:,.2f}元，"
+                            f"差异{diff_ratio * 100:.1f}%"
+                        ),
                         details={
                             "voucher_amount": voucher_amount,
                             "attachment_amount": attach_amount,
@@ -1067,8 +1076,10 @@ class ComplianceChecker:
             offset = (page - 1) * page_size
             cursor.execute(
                 f"""
-                SELECT id, project_id, voucher_id, voucher_no, rule_code, rule_name, rule_description,
-                       severity, alert_message, details, is_resolved, resolved_at, created_at
+                SELECT id, project_id, voucher_id, voucher_no,
+                       rule_code, rule_name, rule_description,
+                       severity, alert_message, details,
+                       is_resolved, resolved_at, created_at
                 FROM compliance_alerts
                 WHERE {where_clause}
                 ORDER BY created_at DESC

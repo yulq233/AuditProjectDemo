@@ -5,14 +5,14 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from app.core.database import get_db, get_db_cursor
 from app.services.risk_profile_service import RiskLevel, RiskProfile
 
 
-class SamplingMethod(str, Enum):
+class SamplingMethod(StrEnum):
     """抽样方法"""
 
     RANDOM = "random"  # 随机抽样
@@ -276,12 +276,12 @@ class SamplingStrategyRecommender:
                 "strata_count": len(layers),
                 "layer_details": [
                     {
-                        "name": l.name,
-                        "range": f"{l.min_amount:,.0f}-{l.max_amount:,.0f}",
-                        "count": l.count,
-                        "sample_size": l.sample_size,
+                        "name": layer.name,
+                        "range": f"{layer.min_amount:,.0f}-{layer.max_amount:,.0f}",
+                        "count": layer.count,
+                        "sample_size": layer.sample_size,
                     }
-                    for l in layers
+                    for layer in layers
                 ],
             },
         )
@@ -355,7 +355,8 @@ class SamplingStrategyRecommender:
         with get_db_cursor() as cursor:
             # 获取总数
             cursor.execute(
-                "SELECT COUNT(*) FROM vouchers WHERE project_id = ? AND subject_code LIKE ? AND amount IS NOT NULL",
+                "SELECT COUNT(*) FROM vouchers "
+                "WHERE project_id = ? AND subject_code LIKE ? AND amount IS NOT NULL",
                 params,
             )
             total_count = cursor.fetchone()[0]
@@ -433,13 +434,17 @@ class SamplingStrategyRecommender:
 
             # SQL统计各层数量
             cursor.execute(
-                "SELECT COUNT(*) FROM vouchers WHERE project_id = ? AND subject_code LIKE ? AND amount IS NOT NULL AND amount >= ?",
+                "SELECT COUNT(*) FROM vouchers "
+                "WHERE project_id = ? AND subject_code LIKE ? "
+                "AND amount IS NOT NULL AND amount >= ?",
                 params + [large_threshold],
             )
             large_count = cursor.fetchone()[0]
 
             cursor.execute(
-                "SELECT COUNT(*) FROM vouchers WHERE project_id = ? AND subject_code LIKE ? AND amount IS NOT NULL AND amount >= ? AND amount < ?",
+                "SELECT COUNT(*) FROM vouchers "
+                "WHERE project_id = ? AND subject_code LIKE ? "
+                "AND amount IS NOT NULL AND amount >= ? AND amount < ?",
                 params + [medium_threshold, large_threshold],
             )
             medium_count = cursor.fetchone()[0]
@@ -475,7 +480,7 @@ class SamplingStrategyRecommender:
             ),
         ]
 
-        return [l for l in layers if l.count > 0]
+        return [layer for layer in layers if layer.count > 0]
 
     def _identify_focus_areas(self, risk_profile: RiskProfile) -> list[str]:
         """识别重点关注领域"""
@@ -648,8 +653,8 @@ class SamplingStrategyRecommender:
             total_sample += sample_size
 
         # 获取总体统计
-        total_count = sum(l["count"] for l in layers.values())
-        total_amount = sum(l["amount"] for l in layers.values())
+        total_count = sum(d["count"] for d in layers.values())
+        total_amount = sum(d["amount"] for d in layers.values())
 
         # 生成建议说明
         recommendations = []
@@ -657,11 +662,13 @@ class SamplingStrategyRecommender:
             recommendations.append(f"高风险凭证{layers['high']['count']}笔，建议100%检查")
         if layers["medium"]["count"] > 0:
             recommendations.append(
-                f"中风险凭证{layers['medium']['count']}笔，建议抽取{layers['medium']['sample_size']}笔（{medium_ratio * 100:.0f}%）"
+                f"中风险凭证{layers['medium']['count']}笔，"
+                f"建议抽取{layers['medium']['sample_size']}笔（{medium_ratio * 100:.0f}%）"
             )
         if layers["low"]["count"] > 0:
             recommendations.append(
-                f"低风险凭证{layers['low']['count']}笔，建议抽取{layers['low']['sample_size']}笔（{low_ratio * 100:.0f}%）"
+                f"低风险凭证{layers['low']['count']}笔，"
+                f"建议抽取{layers['low']['sample_size']}笔（{low_ratio * 100:.0f}%）"
             )
 
         return {
@@ -766,7 +773,10 @@ class SamplingStrategyRecommender:
             "tag_statistics": tag_stats,
             "sample_count": len(unique_samples),
             "samples": unique_samples[:100],  # 最多返回100条
-            "recommendation": f"根据风险标签筛选，共{len(unique_samples)}笔凭证需要重点关注。建议对这些凭证进行详细审计。",
+            "recommendation": (
+                f"根据风险标签筛选，共{len(unique_samples)}"
+                f"笔凭证需要重点关注。建议对这些凭证进行详细审计。"
+            ),
         }
 
     def integrate_with_mus(
@@ -865,7 +875,10 @@ class SamplingStrategyRecommender:
             "total_sample_size": len(high_risk_samples) + max(1, mus_sample_size),
             "tolerable_misstatement": tolerable_misstatement,
             "confidence_level": confidence_level,
-            "recommendation": f"建议对{len(high_risk_samples)}笔高风险凭证进行100%检查，同时从剩余凭证中使用MUS方法抽取{max(1, mus_sample_size)}笔样本。",
+            "recommendation": (
+                f"建议对{len(high_risk_samples)}笔高风险凭证进行100%检查，"
+                f"同时从剩余凭证中使用MUS方法抽取{max(1, mus_sample_size)}笔样本。"
+            ),
         }
 
     def execute_risk_layered_sampling(
@@ -945,7 +958,9 @@ class SamplingStrategyRecommender:
             record_id = str(uuid.uuid4())
 
             cursor.execute(
-                """INSERT INTO sampling_rules (id, project_id, name, rule_type, rule_config, is_active, created_at)
+                """INSERT INTO sampling_rules
+                   (id, project_id, name, rule_type, rule_config,
+                    is_active, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 [
                     rule_id,
@@ -967,8 +982,10 @@ class SamplingStrategyRecommender:
             )
 
             cursor.execute(
-                """INSERT INTO sampling_records (id, project_id, rule_id, rule_name, rule_type,
-                                                 sample_size, high_risk_count, medium_risk_count, low_risk_count, status, created_at)
+                """INSERT INTO sampling_records
+                   (id, project_id, rule_id, rule_name, rule_type,
+                    sample_size, high_risk_count, medium_risk_count,
+                    low_risk_count, status, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
                     record_id,
@@ -1020,7 +1037,11 @@ class SamplingStrategyRecommender:
             "medium_risk_count": medium_count,
             "low_risk_count": low_count,
             "layers_summary": layers_summary,
-            "message": f"风险分层抽样完成。高风险{high_count}笔，中风险{medium_count}笔，低风险{low_count}笔，共{len(selected_samples)}笔样本。",
+            "message": (
+                f"风险分层抽样完成。高风险{high_count}笔，"
+                f"中风险{medium_count}笔，低风险{low_count}笔，"
+                f"共{len(selected_samples)}笔样本。"
+            ),
         }
 
 

@@ -1,10 +1,11 @@
 """
 共享工具函数
 """
+
+import json
 import uuid
 from datetime import datetime
-from typing import List, Dict, Any, Optional
-import json
+from typing import Any
 
 
 def generate_id() -> str:
@@ -64,7 +65,7 @@ def safe_json_loads(data: Any, default=None) -> Any:
     Returns:
         解析后的对象或默认值
     """
-    if isinstance(data, (dict, list)):
+    if isinstance(data, dict | list):
         return data
     if isinstance(data, str):
         try:

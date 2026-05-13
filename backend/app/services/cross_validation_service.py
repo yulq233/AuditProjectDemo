@@ -2,36 +2,39 @@
 交叉验证服务
 与银行流水、纳税申报表等外部数据进行交叉验证
 """
-import json
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass, field
-from datetime import datetime, date
-from enum import Enum
+
 import uuid
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from enum import StrEnum
+from typing import Any
 
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
 
 
-class ValidationSource(str, Enum):
+class ValidationSource(StrEnum):
     """验证数据源"""
-    BANK_STATEMENT = "bank_statement"      # 银行对账单
-    TAX_RETURN = "tax_return"              # 纳税申报表
-    CONTRACT_LEDGER = "contract_ledger"    # 合同台账
+
+    BANK_STATEMENT = "bank_statement"  # 银行对账单
+    TAX_RETURN = "tax_return"  # 纳税申报表
+    CONTRACT_LEDGER = "contract_ledger"  # 合同台账
     INVENTORY_RECORD = "inventory_record"  # 库存盘点记录
-    PAYROLL_RECORD = "payroll_record"      # 薪酬记录
+    PAYROLL_RECORD = "payroll_record"  # 薪酬记录
 
 
-class ValidationStatus(str, Enum):
+class ValidationStatus(StrEnum):
     """验证状态"""
-    MATCHED = "matched"          # 匹配
-    DIFFERENCE = "difference"    # 差异
-    MISSING = "missing"          # 缺失
-    EXCEPTION = "exception"      # 异常
+
+    MATCHED = "matched"  # 匹配
+    DIFFERENCE = "difference"  # 差异
+    MISSING = "missing"  # 缺失
+    EXCEPTION = "exception"  # 异常
 
 
 @dataclass
 class ValidationItem:
     """验证项"""
+
     field: str
     voucher_value: Any
     external_value: Any
@@ -42,6 +45,7 @@ class ValidationItem:
 @dataclass
 class ValidationResult:
     """验证结果"""
+
     id: str
     project_id: str
     voucher_id: str
@@ -49,22 +53,23 @@ class ValidationResult:
     validation_source: ValidationSource
     status: ValidationStatus
     match_score: float
-    items: List[ValidationItem]
+    items: list[ValidationItem]
     summary: str
-    recommendations: List[str]
+    recommendations: list[str]
     validated_at: datetime
 
 
 @dataclass
 class ExternalData:
     """外部数据"""
+
     source: ValidationSource
     date: date
     amount: float
     counterparty: str
     reference_no: str
     description: str
-    raw_data: Dict[str, Any] = field(default_factory=dict)
+    raw_data: dict[str, Any] = field(default_factory=dict)
 
 
 class CrossValidator:
@@ -72,13 +77,10 @@ class CrossValidator:
 
     def __init__(self):
         self.amount_tolerance = 0.01  # 金额容差
-        self.date_tolerance = 3        # 日期容差（天）
+        self.date_tolerance = 3  # 日期容差（天）
 
     def validate_with_bank(
-        self,
-        project_id: str,
-        voucher_id: str,
-        bank_statements: List[ExternalData]
+        self, project_id: str, voucher_id: str, bank_statements: list[ExternalData]
     ) -> ValidationResult:
         """
         与银行流水验证
@@ -119,16 +121,13 @@ class CrossValidator:
             items=items,
             summary=summary,
             recommendations=recommendations,
-            validated_at=datetime.now()
+            validated_at=datetime.now(),
         )
 
         return result
 
     def validate_with_tax(
-        self,
-        project_id: str,
-        voucher_id: str,
-        tax_returns: List[ExternalData]
+        self, project_id: str, voucher_id: str, tax_returns: list[ExternalData]
     ) -> ValidationResult:
         """
         与纳税申报表验证
@@ -169,17 +168,14 @@ class CrossValidator:
             items=items,
             summary=summary,
             recommendations=recommendations,
-            validated_at=datetime.now()
+            validated_at=datetime.now(),
         )
 
         return result
 
     def batch_validate(
-        self,
-        project_id: str,
-        voucher_ids: List[str],
-        external_data: Dict[str, List[ExternalData]]
-    ) -> List[ValidationResult]:
+        self, project_id: str, voucher_ids: list[str], external_data: dict[str, list[ExternalData]]
+    ) -> list[ValidationResult]:
         """
         批量验证
 
@@ -215,7 +211,7 @@ class CrossValidator:
 
         return results
 
-    def _get_voucher(self, voucher_id: str) -> Optional[Dict[str, Any]]:
+    def _get_voucher(self, voucher_id: str) -> dict[str, Any] | None:
         """获取凭证"""
         with get_db_cursor() as cursor:
             cursor.execute(
@@ -225,7 +221,7 @@ class CrossValidator:
                 FROM vouchers
                 WHERE id = ?
                 """,
-                [voucher_id]
+                [voucher_id],
             )
             row = cursor.fetchone()
 
@@ -240,14 +236,12 @@ class CrossValidator:
                 "subject_code": row[4],
                 "subject_name": row[5],
                 "description": row[6],
-                "counterparty": row[7]
+                "counterparty": row[7],
             }
 
     def _find_matching_bank_statement(
-        self,
-        voucher: Dict[str, Any],
-        statements: List[ExternalData]
-    ) -> Optional[ExternalData]:
+        self, voucher: dict[str, Any], statements: list[ExternalData]
+    ) -> ExternalData | None:
         """查找匹配的银行流水"""
         candidates = []
 
@@ -280,7 +274,10 @@ class CrossValidator:
             if voucher.get("counterparty") and stmt.counterparty:
                 if voucher["counterparty"] == stmt.counterparty:
                     score += 20
-                elif voucher["counterparty"] in stmt.counterparty or stmt.counterparty in voucher["counterparty"]:
+                elif (
+                    voucher["counterparty"] in stmt.counterparty
+                    or stmt.counterparty in voucher["counterparty"]
+                ):
                     score += 10
 
             if score >= 40:
@@ -293,10 +290,8 @@ class CrossValidator:
         return None
 
     def _find_matching_tax_record(
-        self,
-        voucher: Dict[str, Any],
-        tax_records: List[ExternalData]
-    ) -> Optional[ExternalData]:
+        self, voucher: dict[str, Any], tax_records: list[ExternalData]
+    ) -> ExternalData | None:
         """查找匹配的税务记录"""
         # 检查是否为税务相关科目
         tax_subjects = ["2221", "6403", "6801"]  # 应交税费、税金及附加、所得税费用
@@ -324,7 +319,10 @@ class CrossValidator:
                 if isinstance(voucher_date, str):
                     voucher_date = datetime.strptime(voucher_date, "%Y-%m-%d").date()
 
-                if voucher_date.year == record.date.year and voucher_date.month == record.date.month:
+                if (
+                    voucher_date.year == record.date.year
+                    and voucher_date.month == record.date.month
+                ):
                     score += 30
 
             if score >= 50:
@@ -337,10 +335,8 @@ class CrossValidator:
         return None
 
     def _validate_bank_items(
-        self,
-        voucher: Dict[str, Any],
-        statement: Optional[ExternalData]
-    ) -> List[ValidationItem]:
+        self, voucher: dict[str, Any], statement: ExternalData | None
+    ) -> list[ValidationItem]:
         """验证银行项目"""
         items = []
 
@@ -350,18 +346,24 @@ class CrossValidator:
 
         if statement:
             diff = voucher_amount - bank_amount
-            status = ValidationStatus.MATCHED if abs(diff) <= voucher_amount * self.amount_tolerance else ValidationStatus.DIFFERENCE
+            status = (
+                ValidationStatus.MATCHED
+                if abs(diff) <= voucher_amount * self.amount_tolerance
+                else ValidationStatus.DIFFERENCE
+            )
         else:
             diff = None
             status = ValidationStatus.MISSING
 
-        items.append(ValidationItem(
-            field="金额",
-            voucher_value=voucher_amount,
-            external_value=bank_amount,
-            difference=diff,
-            status=status
-        ))
+        items.append(
+            ValidationItem(
+                field="金额",
+                voucher_value=voucher_amount,
+                external_value=bank_amount,
+                difference=diff,
+                status=status,
+            )
+        )
 
         # 日期验证
         voucher_date = voucher.get("voucher_date")
@@ -372,46 +374,54 @@ class CrossValidator:
                 voucher_date = datetime.strptime(voucher_date, "%Y-%m-%d").date()
 
             days_diff = (voucher_date - bank_date).days
-            status = ValidationStatus.MATCHED if abs(days_diff) <= self.date_tolerance else ValidationStatus.DIFFERENCE
+            status = (
+                ValidationStatus.MATCHED
+                if abs(days_diff) <= self.date_tolerance
+                else ValidationStatus.DIFFERENCE
+            )
         else:
             days_diff = None
             status = ValidationStatus.MISSING
 
-        items.append(ValidationItem(
-            field="日期",
-            voucher_value=str(voucher_date) if voucher_date else None,
-            external_value=str(bank_date) if bank_date else None,
-            difference=days_diff,
-            status=status
-        ))
+        items.append(
+            ValidationItem(
+                field="日期",
+                voucher_value=str(voucher_date) if voucher_date else None,
+                external_value=str(bank_date) if bank_date else None,
+                difference=days_diff,
+                status=status,
+            )
+        )
 
         # 交易对手验证
         voucher_counterparty = voucher.get("counterparty")
         bank_counterparty = statement.counterparty if statement else None
 
         if statement and voucher_counterparty and bank_counterparty:
-            matched = voucher_counterparty == bank_counterparty or \
-                     voucher_counterparty in bank_counterparty or \
-                     bank_counterparty in voucher_counterparty
+            matched = (
+                voucher_counterparty == bank_counterparty
+                or voucher_counterparty in bank_counterparty
+                or bank_counterparty in voucher_counterparty
+            )
             status = ValidationStatus.MATCHED if matched else ValidationStatus.DIFFERENCE
         else:
             status = ValidationStatus.MISSING
 
-        items.append(ValidationItem(
-            field="交易对手",
-            voucher_value=voucher_counterparty,
-            external_value=bank_counterparty,
-            difference=None,
-            status=status
-        ))
+        items.append(
+            ValidationItem(
+                field="交易对手",
+                voucher_value=voucher_counterparty,
+                external_value=bank_counterparty,
+                difference=None,
+                status=status,
+            )
+        )
 
         return items
 
     def _validate_tax_items(
-        self,
-        voucher: Dict[str, Any],
-        tax_record: Optional[ExternalData]
-    ) -> List[ValidationItem]:
+        self, voucher: dict[str, Any], tax_record: ExternalData | None
+    ) -> list[ValidationItem]:
         """验证税务项目"""
         items = []
 
@@ -421,18 +431,24 @@ class CrossValidator:
 
         if tax_record:
             diff = voucher_amount - tax_amount
-            status = ValidationStatus.MATCHED if abs(diff) <= voucher_amount * 0.05 else ValidationStatus.DIFFERENCE
+            status = (
+                ValidationStatus.MATCHED
+                if abs(diff) <= voucher_amount * 0.05
+                else ValidationStatus.DIFFERENCE
+            )
         else:
             diff = None
             status = ValidationStatus.MISSING
 
-        items.append(ValidationItem(
-            field="税额",
-            voucher_value=voucher_amount,
-            external_value=tax_amount,
-            difference=diff,
-            status=status
-        ))
+        items.append(
+            ValidationItem(
+                field="税额",
+                voucher_value=voucher_amount,
+                external_value=tax_amount,
+                difference=diff,
+                status=status,
+            )
+        )
 
         # 申报期间验证
         voucher_date = voucher.get("voucher_date")
@@ -442,25 +458,26 @@ class CrossValidator:
             if isinstance(voucher_date, str):
                 voucher_date = datetime.strptime(voucher_date, "%Y-%m-%d").date()
 
-            same_period = voucher_date.year == tax_period.year and voucher_date.month == tax_period.month
+            same_period = (
+                voucher_date.year == tax_period.year and voucher_date.month == tax_period.month
+            )
             status = ValidationStatus.MATCHED if same_period else ValidationStatus.DIFFERENCE
         else:
             status = ValidationStatus.MISSING
 
-        items.append(ValidationItem(
-            field="申报期间",
-            voucher_value=f"{voucher_date.year}-{voucher_date.month}" if voucher_date else None,
-            external_value=f"{tax_period.year}-{tax_period.month}" if tax_period else None,
-            difference=None,
-            status=status
-        ))
+        items.append(
+            ValidationItem(
+                field="申报期间",
+                voucher_value=f"{voucher_date.year}-{voucher_date.month}" if voucher_date else None,
+                external_value=f"{tax_period.year}-{tax_period.month}" if tax_period else None,
+                difference=None,
+                status=status,
+            )
+        )
 
         return items
 
-    def _determine_validation_status(
-        self,
-        items: List[ValidationItem]
-    ) -> tuple:
+    def _determine_validation_status(self, items: list[ValidationItem]) -> tuple:
         """确定验证状态"""
         if not items:
             return ValidationStatus.EXCEPTION, 0
@@ -478,10 +495,7 @@ class CrossValidator:
             return ValidationStatus.MISSING, score
 
     def _generate_bank_summary(
-        self,
-        voucher: Dict[str, Any],
-        statement: Optional[ExternalData],
-        items: List[ValidationItem]
+        self, voucher: dict[str, Any], statement: ExternalData | None, items: list[ValidationItem]
     ) -> str:
         """生成银行验证摘要"""
         if not statement:
@@ -501,10 +515,8 @@ class CrossValidator:
         return summary
 
     def _generate_bank_recommendations(
-        self,
-        status: ValidationStatus,
-        items: List[ValidationItem]
-    ) -> List[str]:
+        self, status: ValidationStatus, items: list[ValidationItem]
+    ) -> list[str]:
         """生成银行验证建议"""
         recommendations = []
 
@@ -525,10 +537,7 @@ class CrossValidator:
         return recommendations
 
     def _generate_tax_summary(
-        self,
-        voucher: Dict[str, Any],
-        tax_record: Optional[ExternalData],
-        items: List[ValidationItem]
+        self, voucher: dict[str, Any], tax_record: ExternalData | None, items: list[ValidationItem]
     ) -> str:
         """生成税务验证摘要"""
         if not tax_record:
@@ -548,10 +557,8 @@ class CrossValidator:
         return summary
 
     def _generate_tax_recommendations(
-        self,
-        status: ValidationStatus,
-        items: List[ValidationItem]
-    ) -> List[str]:
+        self, status: ValidationStatus, items: list[ValidationItem]
+    ) -> list[str]:
         """生成税务验证建议"""
         recommendations = []
 
@@ -570,10 +577,7 @@ class CrossValidator:
         return recommendations
 
     def _create_error_result(
-        self,
-        project_id: str,
-        voucher_id: str,
-        error_message: str
+        self, project_id: str, voucher_id: str, error_message: str
     ) -> ValidationResult:
         """创建错误结果"""
         return ValidationResult(
@@ -587,14 +591,10 @@ class CrossValidator:
             items=[],
             summary=f"验证异常: {error_message}",
             recommendations=[],
-            validated_at=datetime.now()
+            validated_at=datetime.now(),
         )
 
-    def import_bank_statements(
-        self,
-        project_id: str,
-        statements: List[Dict[str, Any]]
-    ) -> int:
+    def import_bank_statements(self, project_id: str, statements: list[dict[str, Any]]) -> int:
         """
         导入银行流水数据
 
@@ -627,7 +627,8 @@ class CrossValidator:
                 cursor.execute(
                     """
                     INSERT INTO bank_statements
-                    (id, project_id, statement_date, amount, counterparty, reference_no, description)
+                    (id, project_id, statement_date, amount,
+                     counterparty, reference_no, description)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
@@ -637,8 +638,8 @@ class CrossValidator:
                         stmt.get("amount"),
                         stmt.get("counterparty"),
                         stmt.get("reference_no"),
-                        stmt.get("description")
-                    ]
+                        stmt.get("description"),
+                    ],
                 )
                 count += 1
 
@@ -646,7 +647,7 @@ class CrossValidator:
 
         return count
 
-    def get_bank_statements(self, project_id: str) -> List[ExternalData]:
+    def get_bank_statements(self, project_id: str) -> list[ExternalData]:
         """获取银行流水数据"""
         with get_db_cursor() as cursor:
             cursor.execute(
@@ -656,7 +657,7 @@ class CrossValidator:
                 WHERE project_id = ?
                 ORDER BY statement_date
                 """,
-                [project_id]
+                [project_id],
             )
             rows = cursor.fetchall()
 
@@ -667,7 +668,7 @@ class CrossValidator:
                     amount=float(row[1]) if row[1] else 0,
                     counterparty=row[2] or "",
                     reference_no=row[3] or "",
-                    description=row[4] or ""
+                    description=row[4] or "",
                 )
                 for row in rows
             ]

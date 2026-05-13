@@ -2,166 +2,227 @@
 凭证智能分类服务
 支持按凭证类型、会计科目、业务类型、风险标签分类
 """
-import os
-import json
-import re
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass
-from enum import Enum
+
 import uuid
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
 
-from app.core.database import get_db_cursor, get_db
+from app.core.database import get_db, get_db_cursor
 
 
-class VoucherType(str, Enum):
+class VoucherType(StrEnum):
     """凭证类型"""
-    INVOICE = "invoice"              # 发票
-    CONTRACT = "contract"            # 合同
-    BANK_RECEIPT = "bank_receipt"    # 银行回单
-    RECEIPT = "receipt"              # 收据
-    APPROVAL = "approval"            # 审批单
-    EXPENSE = "expense"              # 费用报销单
-    PAYMENT = "payment"              # 付款凭证
-    RECEIVABLE = "receivable"        # 收款凭证
-    JOURNAL = "journal"              # 记账凭证
-    OTHER = "other"                  # 其他
+
+    INVOICE = "invoice"  # 发票
+    CONTRACT = "contract"  # 合同
+    BANK_RECEIPT = "bank_receipt"  # 银行回单
+    RECEIPT = "receipt"  # 收据
+    APPROVAL = "approval"  # 审批单
+    EXPENSE = "expense"  # 费用报销单
+    PAYMENT = "payment"  # 付款凭证
+    RECEIVABLE = "receivable"  # 收款凭证
+    JOURNAL = "journal"  # 记账凭证
+    OTHER = "other"  # 其他
 
 
-class BusinessType(str, Enum):
+class BusinessType(StrEnum):
     """业务类型"""
-    PURCHASE = "purchase"            # 采购
-    SALES = "sales"                  # 销售
-    EXPENSE = "expense"              # 费用
-    ASSET = "asset"                  # 资产
-    LIABILITY = "liability"          # 负债
-    EQUITY = "equity"                # 所有者权益
-    PAYROLL = "payroll"              # 薪酬
-    TAX = "tax"                      # 税务
-    OTHER = "other"                  # 其他
+
+    PURCHASE = "purchase"  # 采购
+    SALES = "sales"  # 销售
+    EXPENSE = "expense"  # 费用
+    ASSET = "asset"  # 资产
+    LIABILITY = "liability"  # 负债
+    EQUITY = "equity"  # 所有者权益
+    PAYROLL = "payroll"  # 薪酬
+    TAX = "tax"  # 税务
+    OTHER = "other"  # 其他
 
 
-class RiskTag(str, Enum):
+class RiskTag(StrEnum):
     """风险标签"""
-    HIGH_RISK = "high_risk"          # 高风险
-    ANOMALY = "anomaly"              # 异常
-    ATTENTION = "attention"          # 需关注
-    NORMAL = "normal"                # 正常
-    VERIFIED = "verified"            # 已核实
+
+    HIGH_RISK = "high_risk"  # 高风险
+    ANOMALY = "anomaly"  # 异常
+    ATTENTION = "attention"  # 需关注
+    NORMAL = "normal"  # 正常
+    VERIFIED = "verified"  # 已核实
 
 
 @dataclass
 class VoucherCategory:
     """凭证分类结果"""
+
     voucher_id: str
     voucher_type: VoucherType
-    subject_category: str           # 科目分类
+    subject_category: str  # 科目分类
     business_category: BusinessType
     risk_tag: RiskTag
-    confidence: float               # 分类置信度
-    tags: List[str]                 # 附加标签
+    confidence: float  # 分类置信度
+    tags: list[str]  # 附加标签
 
 
 # 凭证类型关键词映射
 VOUCHER_TYPE_KEYWORDS = {
     VoucherType.INVOICE: [
-        "发票", "增值税", "专用发票", "普通发票", "电子发票",
-        "invoice", "税务", "税率"
+        "发票",
+        "增值税",
+        "专用发票",
+        "普通发票",
+        "电子发票",
+        "invoice",
+        "税务",
+        "税率",
     ],
     VoucherType.CONTRACT: [
-        "合同", "协议", "订单", "采购合同", "销售合同",
-        "合同编号", "合同金额", "contract"
+        "合同",
+        "协议",
+        "订单",
+        "采购合同",
+        "销售合同",
+        "合同编号",
+        "合同金额",
+        "contract",
     ],
     VoucherType.BANK_RECEIPT: [
-        "银行", "回单", "转账", "汇款", "收款回单", "付款回单",
-        "银行流水", "bank", "账号"
+        "银行",
+        "回单",
+        "转账",
+        "汇款",
+        "收款回单",
+        "付款回单",
+        "银行流水",
+        "bank",
+        "账号",
     ],
-    VoucherType.RECEIPT: [
-        "收据", "收款收据", "付款收据", "收条", "receipt"
-    ],
+    VoucherType.RECEIPT: ["收据", "收款收据", "付款收据", "收条", "receipt"],
     VoucherType.APPROVAL: [
-        "审批", "申请", "报销单", "审批单", "费用申请",
-        "签字", "批准", "approval"
+        "审批",
+        "申请",
+        "报销单",
+        "审批单",
+        "费用申请",
+        "签字",
+        "批准",
+        "approval",
     ],
     VoucherType.EXPENSE: [
-        "报销", "费用报销", "差旅费", "招待费", "交通费",
-        "住宿费", "餐费", "expense"
+        "报销",
+        "费用报销",
+        "差旅费",
+        "招待费",
+        "交通费",
+        "住宿费",
+        "餐费",
+        "expense",
     ],
-    VoucherType.PAYMENT: [
-        "付款", "支付", "付款凭证", "支出", "付款申请"
-    ],
-    VoucherType.RECEIVABLE: [
-        "收款", "收入", "收款凭证", "进账", "应收"
-    ],
-    VoucherType.JOURNAL: [
-        "记账", "记账凭证", "凭证", "会计凭证", "转账凭证"
-    ],
+    VoucherType.PAYMENT: ["付款", "支付", "付款凭证", "支出", "付款申请"],
+    VoucherType.RECEIVABLE: ["收款", "收入", "收款凭证", "进账", "应收"],
+    VoucherType.JOURNAL: ["记账", "记账凭证", "凭证", "会计凭证", "转账凭证"],
 }
 
 # 科目分类映射
 SUBJECT_CATEGORY_MAP = {
     # 资产类
-    "1001": "现金", "1002": "银行存款", "1012": "其他货币资金",
-    "1101": "交易性金融资产", "1121": "应收票据", "1122": "应收账款",
-    "1123": "预付账款", "1131": "应收股利", "1132": "应收利息",
-    "1221": "其他应收款", "1231": "坏账准备", "1401": "材料采购",
-    "1402": "在途物资", "1403": "原材料", "1404": "材料成本差异",
-    "1405": "库存商品", "1406": "发出商品", "1407": "商品进销差价",
-    "1408": "委托加工物资", "1411": "周转材料", "1471": "存货跌价准备",
-    "1511": "长期股权投资", "1601": "固定资产", "1602": "累计折旧",
-    "1603": "固定资产减值准备", "1604": "在建工程", "1605": "工程物资",
-    "1606": "固定资产清理", "1701": "无形资产", "1702": "累计摊销",
-    "1801": "长期待摊费用", "1811": "递延所得税资产", "1901": "待处理财产损溢",
-
+    "1001": "现金",
+    "1002": "银行存款",
+    "1012": "其他货币资金",
+    "1101": "交易性金融资产",
+    "1121": "应收票据",
+    "1122": "应收账款",
+    "1123": "预付账款",
+    "1131": "应收股利",
+    "1132": "应收利息",
+    "1221": "其他应收款",
+    "1231": "坏账准备",
+    "1401": "材料采购",
+    "1402": "在途物资",
+    "1403": "原材料",
+    "1404": "材料成本差异",
+    "1405": "库存商品",
+    "1406": "发出商品",
+    "1407": "商品进销差价",
+    "1408": "委托加工物资",
+    "1411": "周转材料",
+    "1471": "存货跌价准备",
+    "1511": "长期股权投资",
+    "1601": "固定资产",
+    "1602": "累计折旧",
+    "1603": "固定资产减值准备",
+    "1604": "在建工程",
+    "1605": "工程物资",
+    "1606": "固定资产清理",
+    "1701": "无形资产",
+    "1702": "累计摊销",
+    "1801": "长期待摊费用",
+    "1811": "递延所得税资产",
+    "1901": "待处理财产损溢",
     # 负债类
-    "2001": "短期借款", "2002": "交易性金融负债", "2201": "应付票据",
-    "2202": "应付账款", "2203": "预收账款", "2211": "应付职工薪酬",
-    "2221": "应交税费", "2231": "应付利息", "2232": "应付股利",
-    "2241": "其他应付款", "2401": "递延收益", "2501": "长期借款",
-    "2502": "应付债券", "2701": "长期应付款", "2711": "专项应付款",
-    "2801": "预计负债", "2901": "递延所得税负债",
-
+    "2001": "短期借款",
+    "2002": "交易性金融负债",
+    "2201": "应付票据",
+    "2202": "应付账款",
+    "2203": "预收账款",
+    "2211": "应付职工薪酬",
+    "2221": "应交税费",
+    "2231": "应付利息",
+    "2232": "应付股利",
+    "2241": "其他应付款",
+    "2401": "递延收益",
+    "2501": "长期借款",
+    "2502": "应付债券",
+    "2701": "长期应付款",
+    "2711": "专项应付款",
+    "2801": "预计负债",
+    "2901": "递延所得税负债",
     # 所有者权益类
-    "4001": "实收资本", "4002": "资本公积", "4101": "盈余公积",
-    "4103": "本年利润", "4104": "利润分配", "4201": "库存股",
-
+    "4001": "实收资本",
+    "4002": "资本公积",
+    "4101": "盈余公积",
+    "4103": "本年利润",
+    "4104": "利润分配",
+    "4201": "库存股",
     # 成本类
-    "5001": "生产成本", "5101": "制造费用", "5201": "劳务成本",
+    "5001": "生产成本",
+    "5101": "制造费用",
+    "5201": "劳务成本",
     "5301": "研发支出",
-
     # 损益类
-    "6001": "主营业务收入", "6051": "其他业务收入", "6101": "公允价值变动损益",
-    "6111": "投资收益", "6301": "营业外收入", "6401": "主营业务成本",
-    "6402": "其他业务成本", "6403": "税金及附加", "6601": "销售费用",
-    "6602": "管理费用", "6603": "财务费用", "6701": "资产减值损失",
-    "6711": "营业外支出", "6801": "所得税费用", "6901": "以前年度损益调整",
+    "6001": "主营业务收入",
+    "6051": "其他业务收入",
+    "6101": "公允价值变动损益",
+    "6111": "投资收益",
+    "6301": "营业外收入",
+    "6401": "主营业务成本",
+    "6402": "其他业务成本",
+    "6403": "税金及附加",
+    "6601": "销售费用",
+    "6602": "管理费用",
+    "6603": "财务费用",
+    "6701": "资产减值损失",
+    "6711": "营业外支出",
+    "6801": "所得税费用",
+    "6901": "以前年度损益调整",
 }
 
 # 业务类型映射（基于科目代码）
 BUSINESS_TYPE_BY_SUBJECT = {
     "purchase": ["1401", "1402", "1403", "1405", "2202"],  # 采购相关
-    "sales": ["6001", "1122", "1121"],                      # 销售相关
-    "expense": ["6601", "6602", "6603"],                   # 费用相关
-    "asset": ["1601", "1604", "1701"],                     # 资产相关
-    "liability": ["2001", "2201", "2202", "2221"],         # 负债相关
-    "equity": ["4001", "4002", "4101"],                    # 权益相关
-    "payroll": ["2211"],                                    # 薪酬相关
-    "tax": ["2221", "6403", "6801"],                       # 税务相关
+    "sales": ["6001", "1122", "1121"],  # 销售相关
+    "expense": ["6601", "6602", "6603"],  # 费用相关
+    "asset": ["1601", "1604", "1701"],  # 资产相关
+    "liability": ["2001", "2201", "2202", "2221"],  # 负债相关
+    "equity": ["4001", "4002", "4101"],  # 权益相关
+    "payroll": ["2211"],  # 薪酬相关
+    "tax": ["2221", "6403", "6801"],  # 税务相关
 }
 
 # 风险关键词
 RISK_KEYWORDS = {
-    RiskTag.HIGH_RISK: [
-        "大额", "异常", "调整", "冲销", "红字",
-        "关联方", "关联交易", "重大"
-    ],
-    RiskTag.ANOMALY: [
-        "周末", "节假日", "跨期", "冲回",
-        "调整分录", "以前年度"
-    ],
-    RiskTag.ATTENTION: [
-        "暂估", "待处理", "待核销",
-        "预提", "待摊", "分期"
-    ],
+    RiskTag.HIGH_RISK: ["大额", "异常", "调整", "冲销", "红字", "关联方", "关联交易", "重大"],
+    RiskTag.ANOMALY: ["周末", "节假日", "跨期", "冲回", "调整分录", "以前年度"],
+    RiskTag.ATTENTION: ["暂估", "待处理", "待核销", "预提", "待摊", "分期"],
 }
 
 
@@ -181,7 +242,7 @@ class VoucherClassifier:
         subject_code: str = "",
         subject_name: str = "",
         amount: float = 0,
-        ocr_text: str = ""
+        ocr_text: str = "",
     ) -> VoucherCategory:
         """
         分类凭证
@@ -217,8 +278,7 @@ class VoucherClassifier:
 
         # 计算综合置信度
         confidence = self._calculate_confidence(
-            voucher_type, subject_category, business_type, risk_tag,
-            description, subject_code
+            voucher_type, subject_category, business_type, risk_tag, description, subject_code
         )
 
         return VoucherCategory(
@@ -228,7 +288,7 @@ class VoucherClassifier:
             business_category=business_type,
             risk_tag=risk_tag,
             confidence=confidence,
-            tags=tags
+            tags=tags,
         )
 
     def _classify_voucher_type(self, text: str) -> VoucherType:
@@ -260,18 +320,16 @@ class VoucherClassifier:
 
             # 尝试前2位匹配（大类）
             category_prefix = subject_code[:2]
-            if category_prefix == "1":
-                return "资产类"
-            elif category_prefix == "2":
-                return "负债类"
-            elif category_prefix == "3":
-                return "共同类"
-            elif category_prefix == "4":
-                return "所有者权益类"
-            elif category_prefix == "5":
-                return "成本类"
-            elif category_prefix == "6":
-                return "损益类"
+            category_map = {
+                "1": "资产类",
+                "2": "负债类",
+                "3": "共同类",
+                "4": "所有者权益类",
+                "5": "成本类",
+                "6": "损益类",
+            }
+            if category_prefix in category_map:
+                return category_map[category_prefix]
 
         # 返回科目名称或默认值
         return subject_name or "未分类"
@@ -322,7 +380,7 @@ class VoucherClassifier:
 
         return RiskTag.NORMAL
 
-    def _extract_tags(self, text: str) -> List[str]:
+    def _extract_tags(self, text: str) -> list[str]:
         """提取附加标签"""
         tags = []
 
@@ -353,7 +411,7 @@ class VoucherClassifier:
         business_type: BusinessType,
         risk_tag: RiskTag,
         description: str,
-        subject_code: str
+        subject_code: str,
     ) -> float:
         """计算分类置信度"""
         confidence = 0.5  # 基础置信度
@@ -390,7 +448,7 @@ class VoucherIndexer:
         subject_name: str = "",
         amount: float = 0,
         ocr_text: str = "",
-        save: bool = True
+        save: bool = True,
     ) -> VoucherCategory:
         """
         为凭证建立分类索引
@@ -414,7 +472,7 @@ class VoucherIndexer:
             subject_code=subject_code,
             subject_name=subject_name,
             amount=amount,
-            ocr_text=ocr_text
+            ocr_text=ocr_text,
         )
 
         # 保存到数据库
@@ -428,8 +486,7 @@ class VoucherIndexer:
         with get_db_cursor() as cursor:
             # 检查是否已有分类
             cursor.execute(
-                "SELECT id FROM voucher_categories WHERE voucher_id = ?",
-                [category.voucher_id]
+                "SELECT id FROM voucher_categories WHERE voucher_id = ?", [category.voucher_id]
             )
             existing = cursor.fetchone()
 
@@ -449,8 +506,8 @@ class VoucherIndexer:
                         category.subject_category,
                         category.business_category.value,
                         category.risk_tag.value,
-                        category.voucher_id
-                    ]
+                        category.voucher_id,
+                    ],
                 )
             else:
                 # 插入
@@ -467,13 +524,13 @@ class VoucherIndexer:
                         category.voucher_type.value,
                         category.subject_category,
                         category.business_category.value,
-                        category.risk_tag.value
-                    ]
+                        category.risk_tag.value,
+                    ],
                 )
 
             get_db().commit()
 
-    def batch_index(self, vouchers: List[Dict[str, Any]]) -> List[VoucherCategory]:
+    def batch_index(self, vouchers: list[dict[str, Any]]) -> list[VoucherCategory]:
         """批量建立索引"""
         results = []
 
@@ -484,13 +541,13 @@ class VoucherIndexer:
                 subject_code=v.get("subject_code", ""),
                 subject_name=v.get("subject_name", ""),
                 amount=v.get("amount", 0),
-                ocr_text=v.get("ocr_text", "")
+                ocr_text=v.get("ocr_text", ""),
             )
             results.append(category)
 
         return results
 
-    def get_statistics(self, project_id: str) -> Dict[str, Any]:
+    def get_statistics(self, project_id: str) -> dict[str, Any]:
         """获取分类统计"""
         with get_db_cursor() as cursor:
             stats = {}
@@ -504,7 +561,7 @@ class VoucherIndexer:
                 WHERE v.project_id = ?
                 GROUP BY vc.category_type
                 """,
-                [project_id]
+                [project_id],
             )
             stats["voucher_types"] = {row[0]: row[1] for row in cursor.fetchall()}
 
@@ -517,7 +574,7 @@ class VoucherIndexer:
                 WHERE v.project_id = ?
                 GROUP BY vc.risk_tag
                 """,
-                [project_id]
+                [project_id],
             )
             stats["risk_tags"] = {row[0]: row[1] for row in cursor.fetchall()}
 
@@ -530,7 +587,7 @@ class VoucherIndexer:
                 WHERE v.project_id = ?
                 GROUP BY vc.business_category
                 """,
-                [project_id]
+                [project_id],
             )
             stats["business_types"] = {row[0]: row[1] for row in cursor.fetchall()}
 

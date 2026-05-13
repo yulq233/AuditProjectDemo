@@ -9,33 +9,35 @@ MUS是一种统计抽样方法，每个货币单位都有同等被选中的概�
 - 样本量 = 总体金额 / 抽样间隔
 - 随机起点 = [0, 抽样间隔) 之间的随机数
 """
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass
+
 import math
 import random
+from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
 class MUSConfig:
     """MUS配置"""
-    confidence_level: float = 0.95        # 置信水平
+
+    confidence_level: float = 0.95  # 置信水平
     tolerable_misstatement: float = 0.05  # 可容忍错报率
-    expected_misstatement: float = 0.01   # 预期错报率
-    population_amount: float = 0          # 总体金额
+    expected_misstatement: float = 0.01  # 预期错报率
+    population_amount: float = 0  # 总体金额
 
     # 保证系数表（基于泊松分布）
     # 键: 置信水平, 值: {预期错报数: 保证系数}
     RELIABILITY_FACTORS = {
         0.90: {0: 2.31, 1: 3.89, 2: 5.33, 3: 6.69, 4: 8.00, 5: 9.28},
         0.95: {0: 3.00, 1: 4.75, 2: 6.30, 3: 7.76, 4: 9.16, 5: 10.52},
-        0.99: {0: 4.61, 1: 6.64, 2: 8.41, 3: 10.05, 4: 11.61, 5: 13.11}
+        0.99: {0: 4.61, 1: 6.64, 2: 8.41, 3: 10.05, 4: 11.61, 5: 13.11},
     }
 
 
 class MUSSampler:
     """货币单位抽样器"""
 
-    def __init__(self, config: Optional[MUSConfig] = None):
+    def __init__(self, config: MUSConfig | None = None):
         self.config = config or MUSConfig()
 
     def calculate_sample_size(
@@ -43,8 +45,8 @@ class MUSSampler:
         population_amount: float,
         confidence_level: float,
         tolerable_misstatement: float,
-        expected_misstatement: float = 0
-    ) -> Dict[str, Any]:
+        expected_misstatement: float = 0,
+    ) -> dict[str, Any]:
         """
         计算MUS样本量
 
@@ -68,7 +70,7 @@ class MUSSampler:
                 "random_start": 0,
                 "reliability_factor": 0,
                 "tolerable_amount": 0,
-                "error": "总体金额必须大于0"
+                "error": "总体金额必须大于0",
             }
 
         # 标准化置信水平
@@ -78,7 +80,9 @@ class MUSSampler:
         rf_table = MUSConfig.RELIABILITY_FACTORS.get(confidence_level, {})
         # 根据预期错报率估计预期错报数
         expected_errors = int(expected_misstatement * 100)  # 简化处理
-        reliability_factor = rf_table.get(min(expected_errors, max(rf_table.keys())), rf_table.get(0, 3.00))
+        reliability_factor = rf_table.get(
+            min(expected_errors, max(rf_table.keys())), rf_table.get(0, 3.00)
+        )
 
         # 计算可容忍错报金额
         tolerable_amount = population_amount * tolerable_misstatement
@@ -99,7 +103,7 @@ class MUSSampler:
             "reliability_factor": reliability_factor,
             "tolerable_amount": round(tolerable_amount, 2),
             "confidence_level": confidence_level,
-            "population_amount": population_amount
+            "population_amount": population_amount,
         }
 
     def _normalize_confidence_level(self, confidence_level: float) -> float:
@@ -112,11 +116,8 @@ class MUSSampler:
         return min(standard_levels, key=lambda x: abs(x - confidence_level))
 
     def select_samples(
-        self,
-        vouchers: List[Dict[str, Any]],
-        interval: float,
-        random_start: float
-    ) -> List[Dict[str, Any]]:
+        self, vouchers: list[dict[str, Any]], interval: float, random_start: float
+    ) -> list[dict[str, Any]]:
         """
         MUS选样
 
@@ -139,14 +140,13 @@ class MUSSampler:
         next_selection = random_start
 
         # 过滤无效凭证并按金额降序排序（确保大额优先处理）
-        valid_vouchers = [
-            v for v in vouchers
-            if v.get('amount') and float(v.get('amount', 0)) > 0
-        ]
-        sorted_vouchers = sorted(valid_vouchers, key=lambda x: float(x.get('amount', 0)), reverse=True)
+        valid_vouchers = [v for v in vouchers if v.get("amount") and float(v.get("amount", 0)) > 0]
+        sorted_vouchers = sorted(
+            valid_vouchers, key=lambda x: float(x.get("amount", 0)), reverse=True
+        )
 
         for voucher in sorted_vouchers:
-            amount = float(voucher.get('amount', 0))
+            amount = float(voucher.get("amount", 0))
             cumulative += amount
 
             # 累计金额超过选择点时选取该凭证
@@ -156,7 +156,7 @@ class MUSSampler:
                     "selection_point": round(next_selection, 2),
                     "cumulative_before": round(cumulative - amount, 2),
                     "cumulative_after": round(cumulative, 2),
-                    "selection_method": "MUS"
+                    "selection_method": "MUS",
                 }
                 samples.append(sample)
                 next_selection += interval
@@ -165,11 +165,11 @@ class MUSSampler:
 
     def project_misstatement(
         self,
-        misstatements: List[Dict[str, Any]],
+        misstatements: list[dict[str, Any]],
         interval: float,
         population_amount: float,
-        confidence_level: float = 0.95
-    ) -> Dict[str, Any]:
+        confidence_level: float = 0.95,
+    ) -> dict[str, Any]:
         """
         MUS错报推断
 
@@ -188,10 +188,7 @@ class MUSSampler:
         confidence_level = self._normalize_confidence_level(confidence_level)
 
         # 计算样本错报统计
-        total_misstatement = sum(
-            float(m.get('misstatement_amount', 0))
-            for m in misstatements
-        )
+        total_misstatement = sum(float(m.get("misstatement_amount", 0)) for m in misstatements)
         misstatement_count = len(misstatements)
 
         # 计算推断错报（点估计）
@@ -222,11 +219,7 @@ class MUSSampler:
 
         # 生成建议
         recommendations = self._generate_recommendations(
-            is_acceptable,
-            upper_limit,
-            tolerable,
-            misstatement_count,
-            projected_misstatement
+            is_acceptable, upper_limit, tolerable, misstatement_count, projected_misstatement
         )
 
         return {
@@ -239,7 +232,7 @@ class MUSSampler:
             "recommendations": recommendations,
             "confidence_level": confidence_level,
             "reliability_factor_used": upper_rf,
-            "sampling_interval": interval
+            "sampling_interval": interval,
         }
 
     def _generate_recommendations(
@@ -248,8 +241,8 @@ class MUSSampler:
         upper_limit: float,
         tolerable: float,
         misstatement_count: int,
-        projected_misstatement: float
-    ) -> List[str]:
+        projected_misstatement: float,
+    ) -> list[str]:
         """生成扩展测试建议"""
         recommendations = []
 
@@ -269,10 +262,8 @@ class MUSSampler:
         return recommendations
 
     def calculate_materiality(
-        self,
-        population_amount: float,
-        percentage: float = 0.01
-    ) -> Dict[str, Any]:
+        self, population_amount: float, percentage: float = 0.01
+    ) -> dict[str, Any]:
         """
         计算重要性水平
 
@@ -289,7 +280,7 @@ class MUSSampler:
         return {
             "materiality": round(materiality, 2),
             "performance_materiality": round(performance_materiality, 2),
-            "percentage": percentage
+            "percentage": percentage,
         }
 
 
@@ -297,8 +288,8 @@ def preview_mus_sampling(
     population_amount: float,
     confidence_level: float = 0.95,
     tolerable_misstatement: float = 0.05,
-    expected_misstatement: float = 0.01
-) -> Dict[str, Any]:
+    expected_misstatement: float = 0.01,
+) -> dict[str, Any]:
     """
     预览MUS抽样参数（便捷函数）
 
@@ -316,5 +307,5 @@ def preview_mus_sampling(
         population_amount=population_amount,
         confidence_level=confidence_level,
         tolerable_misstatement=tolerable_misstatement,
-        expected_misstatement=expected_misstatement
+        expected_misstatement=expected_misstatement,
     )

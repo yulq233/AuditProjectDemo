@@ -1,6 +1,7 @@
 """
 认证API
 """
+
 import uuid
 from datetime import datetime
 
@@ -22,8 +23,10 @@ router = APIRouter()
 
 # ==================== 数据模型 ====================
 
+
 class UserRegister(BaseModel):
     """用户注册请求"""
+
     username: str = Field(..., min_length=3, max_length=50)
     password: str = Field(..., min_length=6, max_length=100)
     email: EmailStr | None = None
@@ -32,12 +35,14 @@ class UserRegister(BaseModel):
 
 class UserLogin(BaseModel):
     """用户登录请求"""
+
     username: str
     password: str
 
 
 class UserResponse(BaseModel):
     """用户响应"""
+
     id: str
     username: str
     email: str | None
@@ -48,6 +53,7 @@ class UserResponse(BaseModel):
 
 
 # ==================== 初始化用户表 ====================
+
 
 def init_users_table():
     """初始化用户表"""
@@ -69,6 +75,7 @@ def init_users_table():
 
 # ==================== API端点 ====================
 
+
 @router.post("/register", response_model=UserResponse, status_code=201)
 async def register(user: UserRegister):
     """用户注册"""
@@ -79,19 +86,13 @@ async def register(user: UserRegister):
         # 检查用户名是否已存在
         cursor.execute("SELECT id FROM users WHERE username = ?", [user.username])
         if cursor.fetchone():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="用户名已存在"
-            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="用户名已存在")
 
         # 检查邮箱是否已存在
         if user.email:
             cursor.execute("SELECT id FROM users WHERE email = ?", [user.email])
             if cursor.fetchone():
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="邮箱已被注册"
-                )
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="邮箱已被注册")
 
         # 创建用户
         user_id = str(uuid.uuid4())
@@ -99,11 +100,11 @@ async def register(user: UserRegister):
         now = datetime.now()
 
         cursor.execute(
-            """
-            INSERT INTO users (id, username, email, full_name, hashed_password, is_active, is_superuser, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [user_id, user.username, user.email, user.full_name, hashed_password, True, False, now]
+            """INSERT INTO users
+            (id, username, email, full_name, hashed_password,
+             is_active, is_superuser, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            [user_id, user.username, user.email, user.full_name, hashed_password, True, False, now],
         )
         get_db().commit()
 
@@ -114,7 +115,7 @@ async def register(user: UserRegister):
             full_name=user.full_name,
             is_active=True,
             is_superuser=False,
-            created_at=now
+            created_at=now,
         )
 
 
@@ -152,7 +153,7 @@ async def get_current_user_info(current_user: UserInDB = Depends(get_current_use
         full_name=current_user.full_name,
         is_active=current_user.is_active,
         is_superuser=current_user.is_superuser,
-        created_at=current_user.created_at
+        created_at=current_user.created_at,
     )
 
 
@@ -169,8 +170,7 @@ async def init_admin_user(user: UserRegister):
 
         if count > 0:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="系统已初始化，请联系管理员"
+                status_code=status.HTTP_400_BAD_REQUEST, detail="系统已初始化，请联系管理员"
             )
 
         # 创建管理员用户
@@ -179,11 +179,11 @@ async def init_admin_user(user: UserRegister):
         now = datetime.now()
 
         cursor.execute(
-            """
-            INSERT INTO users (id, username, email, full_name, hashed_password, is_active, is_superuser, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [user_id, user.username, user.email, user.full_name, hashed_password, True, True, now]
+            """INSERT INTO users
+            (id, username, email, full_name, hashed_password,
+             is_active, is_superuser, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            [user_id, user.username, user.email, user.full_name, hashed_password, True, True, now],
         )
         get_db().commit()
 
@@ -194,5 +194,5 @@ async def init_admin_user(user: UserRegister):
             full_name=user.full_name,
             is_active=True,
             is_superuser=True,
-            created_at=now
+            created_at=now,
         )

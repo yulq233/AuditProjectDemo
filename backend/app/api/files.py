@@ -26,7 +26,7 @@ async def get_file(
     """
     try:
         # 获取文件完整路径
-        full_path = storage_service.backend.get_full_path(path)
+        storage_service.backend.get_full_path(path)
 
         if not storage_service.exists(path):
             raise HTTPException(status_code=404, detail="文件不存在")
@@ -50,9 +50,9 @@ async def get_file(
         )
 
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="文件不存在")
+        raise HTTPException(status_code=404, detail="文件不存在") from None
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取文件失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"读取文件失败: {str(e)}") from None
 
 
 @router.delete("/{path:path}")
@@ -65,7 +65,7 @@ async def delete_file(path: str, current_user=Depends(get_current_user)):
         storage_service.delete(path)
         return {"message": "文件删除成功"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"删除文件失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"删除文件失败: {str(e)}") from None
 
 
 def _get_content_type(extension: str) -> str:

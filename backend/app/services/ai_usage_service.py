@@ -2,14 +2,15 @@
 AI调用日志记录服务
 自动记录每次LLM调用，支持用量统计和日志查询
 """
-import uuid
-import time
-import logging
-from datetime import datetime, timedelta
-from typing import Optional, Dict, Any, List
-from contextlib import contextmanager
 
-from app.core.database import get_db_cursor, get_db
+import logging
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from typing import Any
+
+from app.core.database import get_db, get_db_cursor
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +28,12 @@ class AIUsageTracker:
         output_tokens: int,
         latency_ms: float,
         status: str = "success",
-        error_message: Optional[str] = None,
-        request_content: Optional[str] = None,
-        response_content: Optional[str] = None,
-        project_id: Optional[str] = None,
-        user_id: Optional[str] = None,
-        session_id: Optional[str] = None
+        error_message: str | None = None,
+        request_content: str | None = None,
+        response_content: str | None = None,
+        project_id: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
     ) -> str:
         """记录单次AI调用"""
         log_id = str(uuid.uuid4())
@@ -41,9 +42,13 @@ class AIUsageTracker:
         request_preview = None
         response_preview = None
         if request_content:
-            request_preview = request_content[:500] if len(request_content) > 500 else request_content
+            request_preview = (
+                request_content[:500] if len(request_content) > 500 else request_content
+            )
         if response_content:
-            response_preview = response_content[:500] if len(response_content) > 500 else response_content
+            response_preview = (
+                response_content[:500] if len(response_content) > 500 else response_content
+            )
 
         try:
             with get_db_cursor() as cursor:
@@ -57,18 +62,29 @@ class AIUsageTracker:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                     """,
                     [
-                        log_id, project_id, purpose, provider, model, operation,
-                        input_tokens, output_tokens, input_tokens + output_tokens,
-                        latency_ms, status, error_message, request_preview, response_preview,
-                        user_id, session_id
-                    ]
+                        log_id,
+                        project_id,
+                        purpose,
+                        provider,
+                        model,
+                        operation,
+                        input_tokens,
+                        output_tokens,
+                        input_tokens + output_tokens,
+                        latency_ms,
+                        status,
+                        error_message,
+                        request_preview,
+                        response_preview,
+                        user_id,
+                        session_id,
+                    ],
                 )
                 get_db().commit()
 
             # 更新每日汇总
             AIUsageTracker._update_daily_summary(
-                purpose, provider, model,
-                input_tokens, output_tokens, latency_ms, status
+                purpose, provider, model, input_tokens, output_tokens, latency_ms, status
             )
         except Exception as e:
             # 日志记录失败不应影响主流程
@@ -78,8 +94,13 @@ class AIUsageTracker:
 
     @staticmethod
     def _update_daily_summary(
-        purpose: str, provider: str, model: str,
-        input_tokens: int, output_tokens: int, latency_ms: float, status: str
+        purpose: str,
+        provider: str,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        latency_ms: float,
+        status: str,
     ):
         """更新每日用量汇总"""
         today = datetime.now().strftime("%Y-%m-%d")
@@ -93,9 +114,10 @@ class AIUsageTracker:
                     SELECT id, total_calls, success_count, error_count,
                            total_input_tokens, total_output_tokens, total_latency_ms
                     FROM ai_usage_summary
-                    WHERE period_type = 'daily' AND period_value = ? AND provider = ? AND purpose = ? AND model = ?
+                    WHERE period_type = 'daily' AND period_value = ?
+                      AND provider = ? AND purpose = ? AND model = ?
                     """,
-                    [today, provider, purpose, model]
+                    [today, provider, purpose, model],
                 )
                 row = cursor.fetchone()
 
@@ -117,8 +139,17 @@ class AIUsageTracker:
                             total_latency_ms = ?, avg_latency_ms = ?, updated_at = CURRENT_TIMESTAMP
                         WHERE id = ?
                         """,
-                        [new_calls, new_success, new_error, new_input, new_output,
-                         new_input + new_output, new_latency, avg_latency, row[0]]
+                        [
+                            new_calls,
+                            new_success,
+                            new_error,
+                            new_input,
+                            new_output,
+                            new_input + new_output,
+                            new_latency,
+                            avg_latency,
+                            row[0],
+                        ],
                     )
                 else:
                     # 创建新记录
@@ -132,12 +163,19 @@ class AIUsageTracker:
                         VALUES (?, 'daily', ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         [
-                            summary_id, today, provider, purpose, model,
+                            summary_id,
+                            today,
+                            provider,
+                            purpose,
+                            model,
                             1 if status == "success" else 0,
                             1 if status == "error" else 0,
-                            input_tokens, output_tokens, input_tokens + output_tokens,
-                            latency_ms, latency_ms
-                        ]
+                            input_tokens,
+                            output_tokens,
+                            input_tokens + output_tokens,
+                            latency_ms,
+                            latency_ms,
+                        ],
                     )
 
                 get_db().commit()
@@ -151,8 +189,8 @@ def track_ai_call(
     provider: str,
     model: str,
     operation: str,
-    request_content: Optional[str] = None,
-    project_id: Optional[str] = None
+    request_content: str | None = None,
+    project_id: str | None = None,
 ):
     """
     AI调用追踪上下文管理器
@@ -165,54 +203,56 @@ def track_ai_call(
     """
     start_time = time.time()
     tracker_data = {
-        'purpose': purpose,
-        'provider': provider,
-        'model': model,
-        'operation': operation,
-        'request': request_content,
-        'response': None,
-        'input_tokens': 0,
-        'output_tokens': 0,
-        'status': 'success',
-        'error': None,
-        'project_id': project_id
+        "purpose": purpose,
+        "provider": provider,
+        "model": model,
+        "operation": operation,
+        "request": request_content,
+        "response": None,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "status": "success",
+        "error": None,
+        "project_id": project_id,
     }
 
     class TrackerHelper:
         def set_response(self, content: str):
-            tracker_data['response'] = content
+            tracker_data["response"] = content
 
-        def set_tokens(self, usage: Dict):
-            tracker_data['input_tokens'] = usage.get('input_tokens', usage.get('prompt_tokens', 0))
-            tracker_data['output_tokens'] = usage.get('output_tokens', usage.get('completion_tokens', 0))
+        def set_tokens(self, usage: dict):
+            tracker_data["input_tokens"] = usage.get("input_tokens", usage.get("prompt_tokens", 0))
+            tracker_data["output_tokens"] = usage.get(
+                "output_tokens", usage.get("completion_tokens", 0)
+            )
 
         def set_error(self, error: str):
-            tracker_data['status'] = 'error'
-            tracker_data['error'] = error
+            tracker_data["status"] = "error"
+            tracker_data["error"] = error
 
     tracker = TrackerHelper()
 
     try:
         yield tracker
     except Exception as e:
-        tracker_data['status'] = 'error'
-        tracker_data['error'] = str(e)
+        tracker_data["status"] = "error"
+        tracker_data["error"] = str(e)
         raise
     finally:
         latency_ms = (time.time() - start_time) * 1000
         AIUsageTracker.log_call(
-            purpose=tracker_data['purpose'],
-            provider=tracker_data['provider'],
-            model=tracker_data['model'],
-            operation=tracker_data['operation'],
-            input_tokens=tracker_data['input_tokens'],
-            output_tokens=tracker_data['output_tokens'],
+            purpose=tracker_data["purpose"],
+            provider=tracker_data["provider"],
+            model=tracker_data["model"],
+            operation=tracker_data["operation"],
+            input_tokens=tracker_data["input_tokens"],
+            output_tokens=tracker_data["output_tokens"],
             latency_ms=latency_ms,
-            status=tracker_data['status'],
-            error_message=tracker_data['error'],
-            request_content=tracker_data['request'],
-            response_content=tracker_data['response'],
-            project_id=tracker_data['project_id']
+            status=tracker_data["status"],
+            error_message=tracker_data["error"],
+            request_content=tracker_data["request"],
+            response_content=tracker_data["response"],
+            project_id=tracker_data["project_id"],
         )
 
 
@@ -221,11 +261,11 @@ class AIUsageQueryService:
 
     @staticmethod
     def get_summary(
-        start_date: Optional[str] = None,
-        end_date: Optional[str] = None,
-        provider: Optional[str] = None,
-        purpose: Optional[str] = None
-    ) -> Dict[str, Any]:
+        start_date: str | None = None,
+        end_date: str | None = None,
+        provider: str | None = None,
+        purpose: str | None = None,
+    ) -> dict[str, Any]:
         """获取用量统计汇总"""
         with get_db_cursor() as cursor:
             # 构建查询条件
@@ -261,7 +301,7 @@ class AIUsageQueryService:
                 FROM ai_call_logs
                 WHERE {where_clause}
                 """,
-                params
+                params,
             )
             row = cursor.fetchone()
 
@@ -273,9 +313,11 @@ class AIUsageQueryService:
                 WHERE {where_clause}
                 GROUP BY provider
                 """,
-                params
+                params,
             )
-            by_provider = {row[0]: {'calls': row[1], 'tokens': row[2] or 0} for row in cursor.fetchall()}
+            by_provider = {
+                row[0]: {"calls": row[1], "tokens": row[2] or 0} for row in cursor.fetchall()
+            }
 
             # 按用途统计
             cursor.execute(
@@ -285,9 +327,11 @@ class AIUsageQueryService:
                 WHERE {where_clause}
                 GROUP BY purpose
                 """,
-                params
+                params,
             )
-            by_purpose = {row[0]: {'calls': row[1], 'tokens': row[2] or 0} for row in cursor.fetchall()}
+            by_purpose = {
+                row[0]: {"calls": row[1], "tokens": row[2] or 0} for row in cursor.fetchall()
+            }
 
             # 按模型统计
             cursor.execute(
@@ -299,29 +343,30 @@ class AIUsageQueryService:
                 ORDER BY count DESC
                 LIMIT 10
                 """,
-                params
+                params,
             )
-            by_model = [{'model': row[0], 'calls': row[1], 'tokens': row[2] or 0} for row in cursor.fetchall()]
+            by_model = [
+                {"model": row[0], "calls": row[1], "tokens": row[2] or 0}
+                for row in cursor.fetchall()
+            ]
 
             return {
-                'total_calls': row[0] or 0,
-                'total_input_tokens': row[1] or 0,
-                'total_output_tokens': row[2] or 0,
-                'total_tokens': row[3] or 0,
-                'success_count': row[4] or 0,
-                'error_count': row[5] or 0,
-                'avg_latency_ms': round(row[6] or 0, 2),
-                'by_provider': by_provider,
-                'by_purpose': by_purpose,
-                'by_model': by_model
+                "total_calls": row[0] or 0,
+                "total_input_tokens": row[1] or 0,
+                "total_output_tokens": row[2] or 0,
+                "total_tokens": row[3] or 0,
+                "success_count": row[4] or 0,
+                "error_count": row[5] or 0,
+                "avg_latency_ms": round(row[6] or 0, 2),
+                "by_provider": by_provider,
+                "by_purpose": by_purpose,
+                "by_model": by_model,
             }
 
     @staticmethod
     def get_daily_usage(
-        start_date: Optional[str] = None,
-        end_date: Optional[str] = None,
-        days: int = 30
-    ) -> List[Dict]:
+        start_date: str | None = None, end_date: str | None = None, days: int = 30
+    ) -> list[dict]:
         """获取每日用量"""
         with get_db_cursor() as cursor:
             if not start_date:
@@ -345,17 +390,17 @@ class AIUsageQueryService:
                 GROUP BY period_value
                 ORDER BY period_value
                 """,
-                [start_date, end_date]
+                [start_date, end_date],
             )
 
             return [
                 {
-                    'date': row[0],
-                    'calls': row[1] or 0,
-                    'tokens': row[2] or 0,
-                    'success_count': row[3] or 0,
-                    'error_count': row[4] or 0,
-                    'avg_latency_ms': round(row[5] or 0, 2)
+                    "date": row[0],
+                    "calls": row[1] or 0,
+                    "tokens": row[2] or 0,
+                    "success_count": row[3] or 0,
+                    "error_count": row[4] or 0,
+                    "avg_latency_ms": round(row[5] or 0, 2),
                 }
                 for row in cursor.fetchall()
             ]
@@ -364,13 +409,13 @@ class AIUsageQueryService:
     def get_logs(
         page: int = 1,
         page_size: int = 20,
-        provider: Optional[str] = None,
-        purpose: Optional[str] = None,
-        status: Optional[str] = None,
-        start_date: Optional[str] = None,
-        end_date: Optional[str] = None,
-        project_id: Optional[str] = None
-    ) -> Dict:
+        provider: str | None = None,
+        purpose: str | None = None,
+        status: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        project_id: str | None = None,
+    ) -> dict:
         """获取调用日志列表"""
         with get_db_cursor() as cursor:
             conditions = []
@@ -413,71 +458,67 @@ class AIUsageQueryService:
                 ORDER BY created_at DESC
                 LIMIT ? OFFSET ?
                 """,
-                params + [page_size, offset]
+                params + [page_size, offset],
             )
 
             logs = [
                 {
-                    'id': row[0],
-                    'project_id': row[1],
-                    'purpose': row[2],
-                    'provider': row[3],
-                    'model': row[4],
-                    'operation': row[5],
-                    'input_tokens': row[6],
-                    'output_tokens': row[7],
-                    'latency_ms': round(row[8] or 0, 2),
-                    'status': row[9],
-                    'error_message': row[10],
-                    'request_preview': row[11],
-                    'response_preview': row[12],
-                    'created_at': row[13]
+                    "id": row[0],
+                    "project_id": row[1],
+                    "purpose": row[2],
+                    "provider": row[3],
+                    "model": row[4],
+                    "operation": row[5],
+                    "input_tokens": row[6],
+                    "output_tokens": row[7],
+                    "latency_ms": round(row[8] or 0, 2),
+                    "status": row[9],
+                    "error_message": row[10],
+                    "request_preview": row[11],
+                    "response_preview": row[12],
+                    "created_at": row[13],
                 }
                 for row in cursor.fetchall()
             ]
 
-            return {
-                'total': total,
-                'page': page,
-                'page_size': page_size,
-                'logs': logs
-            }
+            return {"total": total, "page": page, "page_size": page_size, "logs": logs}
 
     @staticmethod
-    def get_log_detail(log_id: str) -> Optional[Dict]:
+    def get_log_detail(log_id: str) -> dict | None:
         """获取单条日志详情"""
         with get_db_cursor() as cursor:
             cursor.execute(
                 """
                 SELECT id, project_id, purpose, provider, model, operation,
                        input_tokens, output_tokens, total_tokens, latency_ms, status,
-                       error_message, request_content, response_content, user_id, session_id, created_at
+                       error_message, request_content, response_content,
+                       user_id, session_id, created_at
                 FROM ai_call_logs
                 WHERE id = ?
                 """,
-                [log_id]
+                [log_id],
             )
             row = cursor.fetchone()
 
             if row:
                 return {
-                    'id': row[0],
-                    'project_id': row[1],
-                    'purpose': row[2],
-                    'provider': row[3],
-                    'model': row[4],
-                    'operation': row[5],
-                    'input_tokens': row[6],
-                    'output_tokens': row[7],
-                    'total_tokens': row[8],
-                    'latency_ms': round(row[9] or 0, 2),
-                    'status': row[10],
-                    'error_message': row[11],
-                    'request_content': row[12],
-                    'response_content': row[13],
-                    'user_id': row[14],
-                    'session_id': row[15],
-                    'created_at': row[16]
+                    "id": row[0],
+                    "project_id": row[1],
+                    "purpose": row[2],
+                    "provider": row[3],
+                    "model": row[4],
+                    "operation": row[5],
+                    "input_tokens": row[6],
+                    "output_tokens": row[7],
+                    "total_tokens": row[8],
+                    "latency_ms": round(row[9] or 0, 2),
+                    "status": row[10],
+                    "error_message": row[11],
+                    "request_content": row[12],
+                    "response_content": row[13],
+                    "user_id": row[14],
+                    "session_id": row[15],
+                    "created_at": row[16],
                 }
             return None
 

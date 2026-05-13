@@ -2,13 +2,13 @@
 文件存储服务
 支持本地存储和阿里云OSS
 """
+
+import hashlib
 import os
 import uuid
-import hashlib
-import aiofiles
-from pathlib import Path
-from typing import Optional, BinaryIO, Tuple
 from datetime import datetime
+
+import aiofiles
 
 from app.core.config import settings
 
@@ -50,7 +50,7 @@ class LocalStorage(StorageBackend):
         # 确保目录存在
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
 
-        with open(full_path, 'wb') as f:
+        with open(full_path, "wb") as f:
             f.write(file_data)
 
         return path
@@ -60,7 +60,7 @@ class LocalStorage(StorageBackend):
         full_path = self._get_full_path(path)
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
 
-        async with aiofiles.open(full_path, 'wb') as f:
+        async with aiofiles.open(full_path, "wb") as f:
             await f.write(file_data)
 
         return path
@@ -72,7 +72,7 @@ class LocalStorage(StorageBackend):
         if not os.path.exists(full_path):
             raise FileNotFoundError(f"文件不存在: {path}")
 
-        with open(full_path, 'rb') as f:
+        with open(full_path, "rb") as f:
             return f.read()
 
     async def read_async(self, path: str) -> bytes:
@@ -82,7 +82,7 @@ class LocalStorage(StorageBackend):
         if not os.path.exists(full_path):
             raise FileNotFoundError(f"文件不存在: {path}")
 
-        async with aiofiles.open(full_path, 'rb') as f:
+        async with aiofiles.open(full_path, "rb") as f:
             return await f.read()
 
     def delete(self, path: str) -> bool:
@@ -137,20 +137,14 @@ class LocalStorage(StorageBackend):
             "size": stat.st_size,
             "created_at": datetime.fromtimestamp(stat.st_ctime),
             "modified_at": datetime.fromtimestamp(stat.st_mtime),
-            "extension": os.path.splitext(path)[1].lower()
+            "extension": os.path.splitext(path)[1].lower(),
         }
 
 
 class OSSStorage(StorageBackend):
     """阿里云OSS存储"""
 
-    def __init__(
-        self,
-        access_key_id: str,
-        access_key_secret: str,
-        endpoint: str,
-        bucket_name: str
-    ):
+    def __init__(self, access_key_id: str, access_key_secret: str, endpoint: str, bucket_name: str):
         self.access_key_id = access_key_id
         self.access_key_secret = access_key_secret
         self.endpoint = endpoint
@@ -163,10 +157,11 @@ class OSSStorage(StorageBackend):
         if self._bucket is None:
             try:
                 import oss2
+
                 auth = oss2.Auth(self.access_key_id, self.access_key_secret)
                 self._bucket = oss2.Bucket(auth, self.endpoint, self.bucket_name)
             except ImportError:
-                raise RuntimeError("请安装oss2: pip install oss2")
+                raise RuntimeError("请安装oss2: pip install oss2") from None
 
         return self._bucket
 
@@ -191,7 +186,7 @@ class OSSStorage(StorageBackend):
 
     def get_url(self, path: str, expires: int = 3600) -> str:
         """获取签名URL"""
-        return self.bucket.sign_url('GET', path, expires)
+        return self.bucket.sign_url("GET", path, expires)
 
 
 class FileStorageService:
@@ -221,7 +216,7 @@ class FileStorageService:
         """计算文件哈希"""
         return hashlib.sha256(file_data).hexdigest()
 
-    def validate_file(self, filename: str, file_data: bytes) -> Tuple[bool, str]:
+    def validate_file(self, filename: str, file_data: bytes) -> tuple[bool, str]:
         """
         验证文件
         返回: (是否有效, 错误信息)
@@ -245,7 +240,7 @@ class FileStorageService:
 
     async def save_async(self, file_data: bytes, path: str) -> str:
         """异步保存文件"""
-        if hasattr(self.backend, 'save_async'):
+        if hasattr(self.backend, "save_async"):
             return await self.backend.save_async(file_data, path)
         return self.save(file_data, path)
 

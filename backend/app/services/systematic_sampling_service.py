@@ -9,29 +9,27 @@
 - 随机起点 = [1, 抽样间隔] 之间的随机整数
 - 从随机起点开始，每隔interval个选取一个样本
 """
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass
+
 import math
 import random
+from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
 class SystematicConfig:
     """系统抽样配置"""
-    population_size: int = 0           # 总体规模
-    sample_size: int = 0               # 样本量
-    interval: int = 1                  # 抽样间隔
-    random_start: int = 1              # 随机起点
+
+    population_size: int = 0  # 总体规模
+    sample_size: int = 0  # 样本量
+    interval: int = 1  # 抽样间隔
+    random_start: int = 1  # 随机起点
 
 
 class SystematicSampler:
     """系统抽样器"""
 
-    def calculate_parameters(
-        self,
-        population_size: int,
-        sample_size: int
-    ) -> Dict[str, Any]:
+    def calculate_parameters(self, population_size: int, sample_size: int) -> dict[str, Any]:
         """
         计算系统抽样参数
 
@@ -52,7 +50,7 @@ class SystematicSampler:
                 "random_start": 0,
                 "population_size": 0,
                 "sample_size": 0,
-                "error": "总体规模必须大于0"
+                "error": "总体规模必须大于0",
             }
 
         if sample_size <= 0:
@@ -61,7 +59,7 @@ class SystematicSampler:
                 "random_start": 0,
                 "population_size": population_size,
                 "sample_size": 0,
-                "error": "样本量必须大于0"
+                "error": "样本量必须大于0",
             }
 
         if sample_size >= population_size:
@@ -70,7 +68,7 @@ class SystematicSampler:
                 "random_start": 1,
                 "population_size": population_size,
                 "sample_size": population_size,
-                "note": "样本量大于等于总体规模，将全量抽样"
+                "note": "样本量大于等于总体规模，将全量抽样",
             }
 
         # 计算抽样间隔
@@ -88,14 +86,12 @@ class SystematicSampler:
             "population_size": population_size,
             "sample_size": sample_size,
             "actual_sample_size": actual_sample_size,
-            "sampling_rate": round(sample_size / population_size * 100, 2)
+            "sampling_rate": round(sample_size / population_size * 100, 2),
         }
 
     def calculate_sample_size_from_rate(
-        self,
-        population_size: int,
-        sampling_rate: float
-    ) -> Dict[str, Any]:
+        self, population_size: int, sampling_rate: float
+    ) -> dict[str, Any]:
         """
         根据抽样比例计算样本量和参数
 
@@ -110,11 +106,8 @@ class SystematicSampler:
         return self.calculate_parameters(population_size, sample_size)
 
     def select_samples(
-        self,
-        vouchers: List[Dict[str, Any]],
-        interval: int,
-        random_start: int
-    ) -> List[Dict[str, Any]]:
+        self, vouchers: list[dict[str, Any]], interval: int, random_start: int
+    ) -> list[dict[str, Any]]:
         """
         系统抽样选样
 
@@ -142,7 +135,7 @@ class SystematicSampler:
                     **vouchers[i],
                     "selection_index": i + 1,
                     "selection_sequence": len(samples) + 1,
-                    "selection_method": "Systematic"
+                    "selection_method": "Systematic",
                 }
                 samples.append(sample)
 
@@ -153,8 +146,8 @@ class SystematicSampler:
         error_count: int,
         sample_size: int,
         population_size: int,
-        confidence_level: float = 0.95
-    ) -> Dict[str, Any]:
+        confidence_level: float = 0.95,
+    ) -> dict[str, Any]:
         """
         系统抽样误差率推断
 
@@ -174,7 +167,7 @@ class SystematicSampler:
                 "sample_error_rate": 0,
                 "confidence_interval": {"lower": 0, "upper": 0},
                 "projected_errors": {"lower": 0, "upper": 0},
-                "error": "样本量必须大于0"
+                "error": "样本量必须大于0",
             }
 
         # 样本误差率
@@ -211,18 +204,12 @@ class SystematicSampler:
 
         return {
             "sample_error_rate": round(sample_error_rate, 4),
-            "confidence_interval": {
-                "lower": round(lower_rate, 4),
-                "upper": round(upper_rate, 4)
-            },
-            "projected_errors": {
-                "lower": projected_errors_lower,
-                "upper": projected_errors_upper
-            },
+            "confidence_interval": {"lower": round(lower_rate, 4), "upper": round(upper_rate, 4)},
+            "projected_errors": {"lower": projected_errors_lower, "upper": projected_errors_upper},
             "standard_error": round(se_adjusted, 4),
             "confidence_level": confidence_level,
             "z_value": z,
-            "fpc": round(fpc, 4)
+            "fpc": round(fpc, 4),
         }
 
     def project_amount(
@@ -232,8 +219,8 @@ class SystematicSampler:
         population_amount: float,
         sample_size: int,
         population_size: int,
-        confidence_level: float = 0.95
-    ) -> Dict[str, Any]:
+        confidence_level: float = 0.95,
+    ) -> dict[str, Any]:
         """
         金额推断
 
@@ -254,7 +241,7 @@ class SystematicSampler:
             return {
                 "projected_amount": 0,
                 "confidence_interval": {"lower": 0, "upper": 0},
-                "error": "样本金额必须大于0"
+                "error": "样本金额必须大于0",
             }
 
         # 样本错报率
@@ -268,7 +255,12 @@ class SystematicSampler:
         z = z_values.get(confidence_level, 1.96)
 
         # 标准误差（金额）
-        se = math.sqrt(error_rate * (1 - error_rate) / sample_size) * population_amount / population_size * population_size
+        se = (
+            math.sqrt(error_rate * (1 - error_rate) / sample_size)
+            * population_amount
+            / population_size
+            * population_size
+        )
 
         # 有限总体校正
         if population_size > sample_size:
@@ -285,19 +277,17 @@ class SystematicSampler:
             "projected_amount": round(projected_amount, 2),
             "confidence_interval": {
                 "lower": round(lower_amount, 2),
-                "upper": round(upper_amount, 2)
+                "upper": round(upper_amount, 2),
             },
             "error_rate": round(error_rate, 4),
             "sample_amount": sample_amount,
-            "population_amount": population_amount
+            "population_amount": population_amount,
         }
 
 
 def preview_systematic_sampling(
-    population_size: int,
-    sample_size: int = None,
-    sampling_rate: float = None
-) -> Dict[str, Any]:
+    population_size: int, sample_size: int = None, sampling_rate: float = None
+) -> dict[str, Any]:
     """
     预览系统抽样参数（便捷函数）
 
