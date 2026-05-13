@@ -661,17 +661,27 @@ class CrossValidator:
             )
             rows = cursor.fetchall()
 
-            return [
-                ExternalData(
-                    source=ValidationSource.BANK_STATEMENT,
-                    date=row[0],
-                    amount=float(row[1]) if row[1] else 0,
-                    counterparty=row[2] or "",
-                    reference_no=row[3] or "",
-                    description=row[4] or "",
+            result = []
+            for row in rows:
+                # 处理日期类型转换
+                stmt_date = row[0]
+                if isinstance(stmt_date, str):
+                    stmt_date = datetime.strptime(stmt_date, "%Y-%m-%d").date()
+                elif hasattr(stmt_date, "date"):
+                    # datetime 对象转为 date
+                    stmt_date = stmt_date.date()
+
+                result.append(
+                    ExternalData(
+                        source=ValidationSource.BANK_STATEMENT,
+                        date=stmt_date,
+                        amount=float(row[1]) if row[1] else 0,
+                        counterparty=row[2] or "",
+                        reference_no=row[3] or "",
+                        description=row[4] or "",
+                    )
                 )
-                for row in rows
-            ]
+            return result
 
 
 # 全局服务实例
